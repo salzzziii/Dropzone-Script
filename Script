@@ -1,0 +1,942 @@
+-- ===== DEOBFUSCATED: Salzware Rscripts script =====
+-- Original was minified (short locals: a, b, c...). Semantics identical.
+-- This is the full script rewritten with readable names.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+
+-- ===== CONFIG =====
+local Config = {
+    aim = {
+        enabled = true,
+        key = Enum.UserInputType.MouseButton2,
+        head = true,
+        teamCheck = true,
+        wallCheck = false,
+        fov = 160,
+        smoothness = 4,
+    },
+    esp = {
+        enabled = true,
+        boxes = true,
+        names = true,
+        health = true,
+        distance = true,
+        tracers = true,
+        teamCheck = true,
+    },
+    hideKey = Enum.KeyCode.RightShift,
+    watermark = true,
+}
+
+-- ===== THEME =====
+local Theme = {
+    bg = Color3.fromRGB(10, 12, 18),
+    panel2 = Color3.fromRGB(22, 26, 38),
+    stroke = Color3.fromRGB(40, 46, 66),
+    text = Color3.fromRGB(235, 240, 255),
+    subtext = Color3.fromRGB(130, 140, 165),
+    accent = Color3.fromRGB(0, 229, 255),
+    accent2 = Color3.fromRGB(124, 92, 255),
+    danger = Color3.fromRGB(255, 77, 141),
+    good = Color3.fromRGB(64, 255, 156),
+}
+
+local FAST_TWEEN = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local unloaded = false
+local unloadFn = nil
+local connections = {}
+local function track(conn) connections[#connections + 1] = conn; return conn end
+
+-- ===== INPUT STATE =====
+local mouseDown = {}
+local mouseNames = {
+    [Enum.UserInputType.MouseButton1] = "LMB",
+    [Enum.UserInputType.MouseButton2] = "RMB",
+    [Enum.UserInputType.MouseButton3] = "MMB",
+}
+local function isBindDown(bind)
+    if bind.EnumType == Enum.KeyCode then return UIS:IsKeyDown(bind) end
+    return mouseDown[bind] == true
+end
+local function bindName(bind)
+    if bind.EnumType == Enum.UserInputType then return mouseNames[bind] or "MOUSE" end
+    return bind.Name
+end
+
+-- ===== UI HELPERS =====
+local function new(cls, props, parent)
+    local o = Instance.new(cls)
+    for k, v in pairs(props or {}) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+local function uiCorner(o, r) return new("UICorner", { CornerRadius = r }, o) end
+local function uiStroke(o, c, t, tr)
+    return new("UIStroke", { Color = c, Thickness = t or 1, Transparency = tr or 0 }, o)
+end
+
+-- ===== GUI PARENT =====
+local parentGui
+do
+    local ok, hui = pcall(function() if gethui then return gethui() end end)
+    if ok and typeof(hui) == "Instance" then parentGui = hui end
+    if not parentGui then
+        local ok2, cg = pcall(function() return game:GetService("CoreGui") end)
+        parentGui = (ok2 and cg) or LocalPlayer:WaitForChild("PlayerGui")
+    end
+end
+local function protect(g)
+    pcall(function() if syn and syn.protect_gui then syn.protect_gui(g) end end)
+end
+
+-- ===== ESP OVERLAY =====
+local espGui = new("ScreenGui", {
+    Name = "SalzwareOverlay",
+    IgnoreGuiInset = true,
+    ResetOnSpawn = false,
+    DisplayOrder = 998,
+}, parentGui)
+protect(espGui)
+
+local fovCircle = new("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(320, 320),
+    BackgroundTransparency = 1,
+}, espGui)
+uiCorner(fovCircle, UDim.new(1, 0))
+uiStroke(fovCircle, Theme.accent, 1.5, 0.55)
+
+local centerDot = new("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(4, 4),
+    BackgroundColor3 = Theme.accent,
+    BackgroundTransparency = 0.25,
+    BorderSizePixel = 0,
+}, espGui)
+uiCorner(centerDot, UDim.new(1, 0))
+
+-- ===== WATERMARK =====
+local watermark = new("Frame", {
+    Position = UDim2.fromOffset(14, 14),
+    Size = UDim2.fromOffset(280, 28),
+    BackgroundColor3 = Theme.bg,
+    BackgroundTransparency = 0.2,
+    BorderSizePixel = 0,
+}, espGui)
+uiCorner(watermark, UDim.new(0, 8))
+uiStroke(watermark, Theme.accent, 1, 0.6)
+local wmDot = new("Frame", {
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 10, 0.5, 0),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = Theme.accent,
+    BorderSizePixel = 0,
+}, watermark)
+uiCorner(wmDot, UDim.new(1, 0))
+local wmLabel = new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(26, 0),
+    Size = UDim2.new(1, -32, 1, 0),
+    Font = Enum.Font.GothamBold,
+    Text = "",
+    TextColor3 = Theme.text,
+    TextSize = 11,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, watermark)
+
+local function refreshFovVisual()
+    fovCircle.Size = UDim2.fromOffset(Config.aim.fov * 2, Config.aim.fov * 2)
+    fovCircle.Visible = Config.aim.enabled
+    centerDot.Visible = Config.aim.enabled
+end
+local function refreshWatermark()
+    watermark.Visible = Config.watermark
+    wmLabel.Text = "SALZWARE  //  AIM " .. (Config.aim.enabled and "ON" or "OFF")
+        .. "  //  ESP " .. (Config.esp.enabled and "ON" or "OFF")
+end
+
+-- ===== MAIN WINDOW =====
+local gui = new("ScreenGui", {
+    Name = "SalzwareUI",
+    IgnoreGuiInset = true,
+    ResetOnSpawn = false,
+    DisplayOrder = 1000,
+}, parentGui)
+protect(gui)
+
+local main = new("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(640, 460),
+    BackgroundColor3 = Theme.bg,
+    BackgroundTransparency = 0.03,
+    BorderSizePixel = 0,
+}, gui)
+uiCorner(main, UDim.new(0, 14))
+uiStroke(main, Theme.stroke, 1, 0.15)
+
+local topLine = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 2),
+    BackgroundColor3 = Color3.new(1, 1, 1),
+    BorderSizePixel = 0,
+    ZIndex = 3,
+}, main)
+new("UIGradient", { Color = ColorSequence.new(Theme.accent, Theme.accent2) }, topLine)
+
+local header = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 62) }, main)
+local logo = new("Frame", {
+    Position = UDim2.fromOffset(18, 13),
+    Size = UDim2.fromOffset(36, 36),
+    BackgroundColor3 = Color3.new(1, 1, 1),
+    BorderSizePixel = 0,
+    ZIndex = 2,
+}, header)
+uiCorner(logo, UDim.new(0, 10))
+new("UIGradient", { Color = ColorSequence.new(Theme.accent, Theme.accent2), Rotation = 45 }, logo)
+new("TextLabel", {
+    BackgroundTransparency = 1,
+    Size = UDim2.fromScale(1, 1),
+    Font = Enum.Font.GothamBlack,
+    Text = "S",
+    TextColor3 = Theme.bg,
+    TextSize = 19,
+    ZIndex = 3,
+}, logo)
+new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(64, 10),
+    Size = UDim2.fromOffset(260, 26),
+    Font = Enum.Font.GothamBlack,
+    Text = "SALZWARE",
+    TextColor3 = Theme.text,
+    TextSize = 22,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, header)
+new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(65, 35),
+    Size = UDim2.fromOffset(280, 14),
+    Font = Enum.Font.Gotham,
+    Text = "aimbot + esp  //  luau",
+    TextColor3 = Theme.subtext,
+    TextSize = 11,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, header)
+
+local minBtn = new("TextButton", {
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -16, 0, 17),
+    Size = UDim2.fromOffset(28, 28),
+    BackgroundColor3 = Theme.panel2,
+    AutoButtonColor = false,
+    Font = Enum.Font.GothamBold,
+    Text = "—",
+    TextColor3 = Theme.subtext,
+    TextSize = 16,
+    ZIndex = 4,
+}, header)
+uiCorner(minBtn, UDim.new(0, 8))
+uiStroke(minBtn, Theme.stroke, 1, 0.4)
+
+local body = new("Frame", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(0, 62),
+    Size = UDim2.new(1, 0, 1, -62),
+}, main)
+local sidebar = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(132, 398) }, body)
+new("Frame", {
+    Position = UDim2.fromOffset(132, 10),
+    Size = UDim2.new(0, 1, 1, -22),
+    BackgroundColor3 = Theme.stroke,
+    BackgroundTransparency = 0.5,
+    BorderSizePixel = 0,
+}, body)
+local content = new("Frame", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(146, 14),
+    Size = UDim2.fromOffset(476, 370),
+}, body)
+
+local capturingBind = nil
+local captureLock = 0
+local pages, navButtons = {}, {}
+
+-- ===== WIDGET FACTORIES =====
+local function addToggle(page, order, title, desc, state, key, callback)
+    local row = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 40),
+        LayoutOrder = order,
+    }, page)
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 1),
+        Size = UDim2.new(1, -60, 0, 18),
+        Font = Enum.Font.GothamMedium,
+        Text = title,
+        TextColor3 = Theme.text,
+        TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    if desc then
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(0, 19),
+            Size = UDim2.new(1, -60, 0, 14),
+            Font = Enum.Font.Gotham,
+            Text = desc,
+            TextColor3 = Theme.subtext,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, row)
+    end
+    local trackBg = new("Frame", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, 0, 0.5, 0),
+        Size = UDim2.fromOffset(42, 24),
+        BackgroundColor3 = Theme.panel2,
+        BorderSizePixel = 0,
+    }, row)
+    uiCorner(trackBg, UDim.new(1, 0))
+    uiStroke(trackBg, Theme.stroke, 1, 0.35)
+    local knob = new("Frame", {
+        AnchorPoint = Vector2.new(0, 0.5),
+        Position = UDim2.new(0, 3, 0.5, 0),
+        Size = UDim2.fromOffset(18, 18),
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0,
+        ZIndex = 2,
+    }, trackBg)
+    uiCorner(knob, UDim.new(1, 0))
+    local hit = new("TextButton", {
+        BackgroundTransparency = 1,
+        Size = UDim2.fromScale(1, 1),
+        Text = "",
+        AutoButtonColor = false,
+        ZIndex = 5,
+    }, row)
+    local function refresh()
+        local on = state[key]
+        TweenService:Create(knob, FAST_TWEEN, {
+            Position = on and UDim2.new(1, -21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+        }):Play()
+        TweenService:Create(trackBg, FAST_TWEEN, {
+            BackgroundColor3 = on and Theme.accent or Theme.panel2,
+        }):Play()
+    end
+    hit.Activated:Connect(function()
+        state[key] = not state[key]
+        refresh()
+        if callback then callback(state[key]) end
+    end)
+    refresh()
+end
+
+local function addSlider(page, order, title, min, max, state, key, callback)
+    local row = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 50),
+        LayoutOrder = order,
+    }, page)
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -60, 0, 18),
+        Font = Enum.Font.GothamMedium,
+        Text = title,
+        TextColor3 = Theme.text,
+        TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local valueLabel = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.new(1, -50, 0, 0),
+        Size = UDim2.fromOffset(50, 18),
+        Font = Enum.Font.GothamBold,
+        Text = tostring(state[key]),
+        TextColor3 = Theme.accent,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Right,
+    }, row)
+    local trackBg = new("Frame", {
+        Position = UDim2.new(0, 6, 0, 32),
+        Size = UDim2.new(1, -12, 0, 5),
+        BackgroundColor3 = Theme.panel2,
+        BorderSizePixel = 0,
+    }, row)
+    uiCorner(trackBg, UDim.new(1, 0))
+    local frac = (state[key] - min) / (max - min)
+    local fill = new("Frame", {
+        Size = UDim2.new(frac, 0, 1, 0),
+        BackgroundColor3 = Theme.accent,
+        BorderSizePixel = 0,
+    }, trackBg)
+    uiCorner(fill, UDim.new(1, 0))
+    local knob = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(frac, 0, 0.5, 0),
+        Size = UDim2.fromOffset(14, 14),
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0,
+        ZIndex = 3,
+    }, trackBg)
+    uiCorner(knob, UDim.new(1, 0))
+    uiStroke(knob, Theme.accent, 2, 0)
+    local hit = new("TextButton", {
+        BackgroundTransparency = 1,
+        AutoButtonColor = false,
+        Text = "",
+        Position = UDim2.fromOffset(0, 16),
+        Size = UDim2.new(1, 0, 0, 30),
+        ZIndex = 4,
+    }, row)
+    local dragging = false
+    local function apply(x)
+        local f = math.clamp((x - trackBg.AbsolutePosition.X) / math.max(trackBg.AbsoluteSize.X, 1), 0, 1)
+        local val = math.clamp(math.floor(min + (max - min) * f + 0.5), min, max)
+        if val == state[key] then return end
+        state[key] = val
+        local nf = (val - min) / (max - min)
+        valueLabel.Text = tostring(val)
+        fill.Size = UDim2.new(nf, 0, 1, 0)
+        knob.Position = UDim2.new(nf, 0, 0.5, 0)
+        if callback then callback(val) end
+    end
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            apply(input.Position.X)
+        end
+    end)
+    track(UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            apply(input.Position.X)
+        end
+    end))
+    track(UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+end
+
+local function addKeybind(page, order, title, desc, getKey, setKey)
+    local row = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 40),
+        LayoutOrder = order,
+    }, page)
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 1),
+        Size = UDim2.new(1, -120, 0, 18),
+        Font = Enum.Font.GothamMedium,
+        Text = title,
+        TextColor3 = Theme.text,
+        TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    if desc then
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(0, 19),
+            Size = UDim2.new(1, -120, 0, 14),
+            Font = Enum.Font.Gotham,
+            Text = desc,
+            TextColor3 = Theme.subtext,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, row)
+    end
+    local btn = new("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, 0, 0.5, 0),
+        Size = UDim2.fromOffset(104, 28),
+        BackgroundColor3 = Theme.panel2,
+        AutoButtonColor = false,
+        Font = Enum.Font.GothamBold,
+        Text = bindName(getKey()),
+        TextColor3 = Theme.text,
+        TextSize = 12,
+    }, row)
+    uiCorner(btn, UDim.new(0, 8))
+    local stroke = uiStroke(btn, Theme.stroke, 1, 0)
+    btn.Activated:Connect(function()
+        if os.clock() < captureLock then return end
+        capturingBind = { button = btn, stroke = stroke, getKey = getKey, setKey = setKey }
+        btn.Text = "PRESS INPUT..."
+        btn.TextColor3 = Theme.accent
+        stroke.Color = Theme.accent
+    end)
+end
+
+local function addButton(page, order, title, style, callback)
+    local danger = style == "danger"
+    local btn = new("TextButton", {
+        BackgroundColor3 = danger and Color3.fromRGB(36, 14, 24) or Theme.panel2,
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        Size = UDim2.new(1, 0, 0, 40),
+        LayoutOrder = order,
+        Font = Enum.Font.GothamBold,
+        Text = title,
+        TextColor3 = danger and Theme.danger or Theme.text,
+        TextSize = 13,
+    }, page)
+    uiCorner(btn, UDim.new(0, 8))
+    uiStroke(btn, danger and Theme.danger or Theme.stroke, 1, 0.35)
+    btn.Activated:Connect(callback)
+end
+
+local function makePage(id)
+    local page = new("ScrollingFrame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.fromScale(1, 1),
+        Visible = false,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 2,
+        ScrollBarImageColor3 = Theme.stroke,
+        CanvasSize = UDim2.fromOffset(0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+    }, content)
+    new("UIListLayout", {
+        Padding = UDim.new(0, 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        FillDirection = Enum.FillDirection.Vertical,
+    }, page)
+    pages[id] = page
+    return page
+end
+
+local function makeNav(id, label, y)
+    local btn = new("TextButton", {
+        BackgroundTransparency = 1,
+        AutoButtonColor = false,
+        Text = "",
+        Position = UDim2.fromOffset(12, y),
+        Size = UDim2.fromOffset(108, 38),
+    }, sidebar)
+    uiCorner(btn, UDim.new(0, 8))
+    local indicator = new("Frame", {
+        BackgroundColor3 = Theme.accent,
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(0, 10),
+        Size = UDim2.fromOffset(3, 18),
+        Visible = false,
+    }, btn)
+    uiCorner(indicator, UDim.new(0, 2))
+    local lbl = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(16, 0),
+        Size = UDim2.new(1, -16, 1, 0),
+        Font = Enum.Font.GothamMedium,
+        Text = label,
+        TextColor3 = Theme.subtext,
+        TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, btn)
+    navButtons[id] = { button = btn, label = lbl, indicator = indicator }
+    btn.Activated:Connect(function()
+        for tabId, page in pairs(pages) do
+            page.Visible = (tabId == id)
+        end
+        for tabId, data in pairs(navButtons) do
+            local active = (tabId == id)
+            data.label.TextColor3 = active and Theme.text or Theme.subtext
+            data.indicator.Visible = active
+            data.button.BackgroundTransparency = active and 0 or 1
+            data.button.BackgroundColor3 = Theme.panel2
+        end
+    end)
+end
+
+-- ===== BUILD UI =====
+makeNav("aim", "Aimbot", 12)
+makeNav("esp", "ESP", 56)
+makeNav("config", "Config", 100)
+new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 14, 1, -26),
+    Size = UDim2.fromOffset(120, 14),
+    Font = Enum.Font.Gotham,
+    Text = "salzware  //  v1.0",
+    TextColor3 = Theme.subtext,
+    TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, sidebar)
+
+local aimPage = makePage("aim")
+local espPage = makePage("esp")
+local cfgPage = makePage("config")
+
+addToggle(aimPage, 1, "Enable Aimbot", "Moves your camera / mouse onto target",
+    Config.aim, "enabled", function() refreshFovVisual(); refreshWatermark() end)
+addToggle(aimPage, 2, "Aim Head", "Target head instead of torso", Config.aim, "head")
+addToggle(aimPage, 3, "Team Check", "Skip players on your team", Config.aim, "teamCheck")
+addToggle(aimPage, 4, "Wall Check", "Raycast, skip targets behind geometry", Config.aim, "wallCheck")
+addKeybind(aimPage, 5, "Aim Key", "Hold RMB, LMB, MMB or any key",
+    function() return Config.aim.key end, function(k) Config.aim.key = k end)
+addSlider(aimPage, 6, "FOV Radius", 30, 500, Config.aim, "fov", refreshFovVisual)
+addSlider(aimPage, 7, "Smoothness", 1, 20, Config.aim, "smoothness")
+
+addToggle(espPage, 1, "Enable ESP", "Overlay for every visible target",
+    Config.esp, "enabled", refreshWatermark)
+addToggle(espPage, 2, "Boxes", "2D bounding boxes with accent glow", Config.esp, "boxes")
+addToggle(espPage, 3, "Names", "Player display name above the box", Config.esp, "names")
+addToggle(espPage, 4, "Health Bars", "Vertical bar scaled to humanoid health", Config.esp, "health")
+addToggle(espPage, 5, "Distance", "Meters from camera to root part", Config.esp, "distance")
+addToggle(espPage, 6, "Tracers", "Lines from screen bottom to target", Config.esp, "tracers")
+addToggle(espPage, 7, "Team Check", "Hide teammates from the overlay", Config.esp, "teamCheck")
+
+addKeybind(cfgPage, 1, "Hide Menu Key", "Toggle the whole window",
+    function() return Config.hideKey end, function(k) Config.hideKey = k end)
+addToggle(cfgPage, 2, "Watermark", "Salzware status pill, top-left",
+    Config, "watermark", refreshWatermark)
+addButton(cfgPage, 3, "UNLOAD SCRIPT", "danger", function() unloadFn() end)
+
+new("TextLabel", {
+    BackgroundTransparency = 1,
+    LayoutOrder = 4,
+    Size = UDim2.new(1, 0, 0, 56),
+    Font = Enum.Font.Gotham,
+    TextSize = 11,
+    TextWrapped = true,
+    TextColor3 = Theme.subtext,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+    Text = "Salzware aimbot drives mouse aim through mousemoverel when the executor exposes it, otherwise it lerps Camera.CFrame toward the target. Wall check raycasts from the camera and ignores both characters.",
+}, cfgPage)
+
+pages.aim.Visible = true
+navButtons.aim.indicator.Visible = true
+navButtons.aim.label.TextColor3 = Theme.text
+navButtons.aim.button.BackgroundTransparency = 0
+navButtons.aim.button.BackgroundColor3 = Theme.panel2
+
+refreshFovVisual()
+refreshWatermark()
+
+-- ===== DRAGGING =====
+local dragging, dragStart, startPos = false, nil, nil
+header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = main.Position
+    end
+end)
+track(UIS.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+        local d = input.Position - dragStart
+        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+            startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end))
+track(UIS.InputEnded:Connect(function(input)
+    mouseDown[input.UserInputType] = nil
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end))
+
+-- ===== MINIMIZE =====
+local minimized = false
+minBtn.Activated:Connect(function()
+    minimized = not minimized
+    body.Visible = not minimized
+    minBtn.Text = minimized and "+" or "—"
+    TweenService:Create(main, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Size = minimized and UDim2.fromOffset(640, 62) or UDim2.fromOffset(640, 460),
+    }):Play()
+end)
+
+-- ===== INPUT CAPTURE =====
+track(UIS.InputBegan:Connect(function(input)
+    local ut = input.UserInputType
+    if mouseNames[ut] then mouseDown[ut] = true end
+    if capturingBind then
+        local bind = nil
+        if ut == Enum.UserInputType.Keyboard then
+            if input.KeyCode == Enum.KeyCode.Escape then
+                local b = capturingBind
+                capturingBind = nil
+                b.button.Text = bindName(b.getKey())
+                b.button.TextColor3 = Theme.text
+                b.stroke.Color = Theme.stroke
+                return
+            end
+            bind = input.KeyCode
+        elseif mouseNames[ut] then
+            bind = ut
+            captureLock = os.clock() + 0.3
+            mouseDown[ut] = nil
+        end
+        if bind then
+            local b = capturingBind
+            capturingBind = nil
+            b.setKey(bind)
+            b.button.Text = bindName(bind)
+            b.button.TextColor3 = Theme.text
+            b.stroke.Color = Theme.stroke
+        end
+        return
+    end
+    if input.KeyCode == Config.hideKey or ut == Config.hideKey then
+        main.Visible = not main.Visible
+    end
+end))
+track(UIS.WindowFocusReleased:Connect(function()
+    table.clear(mouseDown)
+end))
+
+-- ===== TARGET LOGIC =====
+local function isSameTeam(p)
+    return LocalPlayer.Team ~= nil and p.Team == LocalPlayer.Team
+end
+local function canSee(origin, targetPos, targetChar)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.IgnoreWater = true
+    local filter = { targetChar }
+    if LocalPlayer.Character then table.insert(filter, LocalPlayer.Character) end
+    params.FilterDescendantsInstances = filter
+    return workspace:Raycast(origin, targetPos - origin, params) == nil
+end
+
+local function findTarget()
+    local A = Config.aim
+    local cam = workspace.CurrentCamera
+    if not cam then return nil end
+    local center = cam.ViewportSize * 0.5
+    local origin = cam.CFrame.Position
+    local bestPos, bestScreen, bestD2 = nil, nil, A.fov * A.fov
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and not (A.teamCheck and isSameTeam(p)) then
+            local char = p.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if hum and root and hum.Health > 0 then
+                local part = A.head and (char:FindFirstChild("Head") or root) or root
+                local sp = cam:WorldToViewportPoint(part.Position)
+                if sp.Z > 0 then
+                    local dx, dy = sp.X - center.X, sp.Y - center.Y
+                    local d2 = dx * dx + dy * dy
+                    if d2 <= bestD2 and (not A.wallCheck or canSee(origin, part.Position, char)) then
+                        bestD2, bestPos, bestScreen = d2, part.Position, sp
+                    end
+                end
+            end
+        end
+    end
+    return bestPos, bestScreen
+end
+
+-- ===== ESP =====
+local espObjects = {}
+local function buildESP()
+    local o = {}
+    o.box = new("Frame", {
+        BackgroundColor3 = Theme.accent,
+        BackgroundTransparency = 0.9,
+        BorderSizePixel = 0,
+        Visible = false,
+        ZIndex = 2,
+    }, espGui)
+    uiCorner(o.box, UDim.new(0, 4))
+    o.boxStroke = uiStroke(o.box, Theme.accent, 1.4, 0.1)
+    o.hBg = new("Frame", {
+        BackgroundColor3 = Color3.fromRGB(8, 10, 14),
+        BackgroundTransparency = 0.2,
+        BorderSizePixel = 0,
+        Visible = false,
+        ZIndex = 3,
+    }, espGui)
+    uiCorner(o.hBg, UDim.new(0, 1))
+    o.hFill = new("Frame", {
+        BackgroundColor3 = Theme.good,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 1, 0),
+        AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 0, 1, 0),
+    }, o.hBg)
+    uiCorner(o.hFill, UDim.new(0, 1))
+    o.name = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextColor3 = Color3.new(1, 1, 1),
+        TextStrokeColor3 = Color3.new(0, 0, 0),
+        TextStrokeTransparency = 0.35,
+        Visible = false,
+        Size = UDim2.fromOffset(200, 16),
+        AnchorPoint = Vector2.new(0.5, 1),
+        ZIndex = 4,
+    }, espGui)
+    o.dist = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 11,
+        TextColor3 = Theme.accent,
+        TextStrokeColor3 = Color3.new(0, 0, 0),
+        TextStrokeTransparency = 0.4,
+        Visible = false,
+        Size = UDim2.fromOffset(120, 14),
+        AnchorPoint = Vector2.new(0.5, 0),
+        ZIndex = 4,
+    }, espGui)
+    o.tracer = new("Frame", {
+        BackgroundColor3 = Theme.accent,
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Visible = false,
+        ZIndex = 1,
+    }, espGui)
+    return o
+end
+
+local function hideESP(o)
+    o.box.Visible, o.name.Visible, o.dist.Visible, o.hBg.Visible, o.tracer.Visible =
+        false, false, false, false, false
+end
+
+local function updateESP()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local vp, camPos = cam.ViewportSize, cam.CFrame.Position
+    local seen = {}
+    if Config.esp.enabled then
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local char = p.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                local mate = isSameTeam(p)
+                if char and hum and root and hum.Health > 0
+                    and not (Config.esp.teamCheck and mate) then
+                    local head = char:FindFirstChild("Head")
+                    local topPos = (head and head.Position or root.Position + Vector3.new(0, 1.5, 0))
+                        + Vector3.new(0, 0.85, 0)
+                    local botPos = root.Position - Vector3.new(0, 2.85, 0)
+                    local top = cam:WorldToViewportPoint(topPos)
+                    local bot = cam:WorldToViewportPoint(botPos)
+                    if top.Z > 0 and bot.Z > 0 then
+                        local h = bot.Y - top.Y
+                        if h > 4 then
+                            local cx = (top.X + bot.X) * 0.5
+                            local w = math.clamp(h * 0.58, 6, 800)
+                            local left = cx - w * 0.5
+                            local col = mate and Theme.accent2 or Theme.accent
+                            local o = espObjects[p]
+                            if not o then o = buildESP(); espObjects[p] = o end
+                            seen[p] = true
+                            local dist = (root.Position - camPos).Magnitude
+                            local hp = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+                            o.box.Visible = Config.esp.boxes
+                            if Config.esp.boxes then
+                                o.box.Position = UDim2.fromOffset(left, top.Y)
+                                o.box.Size = UDim2.fromOffset(w, h)
+                                o.box.BackgroundColor3 = col
+                                o.boxStroke.Color = col
+                            end
+                            o.name.Visible = Config.esp.names
+                            if Config.esp.names then
+                                o.name.Text = p.DisplayName
+                                o.name.TextColor3 = col:Lerp(Color3.new(1, 1, 1), 0.45)
+                                o.name.Position = UDim2.fromOffset(cx, top.Y - 4)
+                            end
+                            o.hBg.Visible = Config.esp.health
+                            if Config.esp.health then
+                                o.hBg.Position = UDim2.fromOffset(left - 6, top.Y)
+                                o.hBg.Size = UDim2.fromOffset(3, h)
+                                o.hFill.Size = UDim2.new(1, 0, hp, 0)
+                                o.hFill.BackgroundColor3 = Color3.fromRGB(255, 62, 78)
+                                    :Lerp(Color3.fromRGB(64, 255, 156), hp)
+                            end
+                            o.dist.Visible = Config.esp.distance
+                            if Config.esp.distance then
+                                o.dist.Text = string.format("%d m", math.floor(dist + 0.5))
+                                o.dist.TextColor3 = col
+                                o.dist.Position = UDim2.fromOffset(cx, bot.Y + 3)
+                            end
+                            o.tracer.Visible = Config.esp.tracers
+                            if Config.esp.tracers then
+                                local ax, ay = vp.X * 0.5, vp.Y
+                                local bx, by = cx, top.Y + h * 0.35
+                                local dx, dy = bx - ax, by - ay
+                                local len = math.sqrt(dx * dx + dy * dy)
+                                if len > 1 then
+                                    o.tracer.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
+                                    o.tracer.Size = UDim2.fromOffset(len, 1.5)
+                                    o.tracer.Rotation = math.deg(math.atan2(dy, dx))
+                                    o.tracer.BackgroundColor3 = col
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for p, o in pairs(espObjects) do
+        if not seen[p] then hideESP(o) end
+    end
+end
+
+-- ===== AIMBOT =====
+local mouseMoveRel
+do
+    local ok, fn = pcall(function() return mousemoverel end)
+    if ok and type(fn) == "function" then mouseMoveRel = fn end
+end
+
+local function updateAim()
+    local A = Config.aim
+    if not A.enabled or not isBindDown(A.key) then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local tpos, tscreen = findTarget()
+    if not tpos then return end
+    local center = cam.ViewportSize * 0.5
+    local alpha = 1 / math.max(A.smoothness, 1)
+    if mouseMoveRel then
+        pcall(mouseMoveRel, (tscreen.X - center.X) * alpha, (tscreen.Y - center.Y) * alpha)
+    else
+        cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, tpos), math.clamp(alpha, 0, 1))
+    end
+end
+
+-- ===== CLEANUP =====
+track(Players.PlayerRemoving:Connect(function(p)
+    local o = espObjects[p]
+    if o then
+        for _, inst in pairs(o) do pcall(function() inst:Destroy() end) end
+        espObjects[p] = nil
+    end
+end))
+
+unloadFn = function()
+    if unloaded then return end
+    unloaded = true
+    for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+    pcall(function() gui:Destroy() end)
+    pcall(function() espGui:Destroy() end)
+end
+
+track(RunService.RenderStepped:Connect(function()
+    if unloaded then return end
+    updateESP()
+    updateAim()
+end))

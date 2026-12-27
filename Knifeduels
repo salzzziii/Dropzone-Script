@@ -1,0 +1,2611 @@
+-- SALZWARE // KNIFE DUELS UNIFIED v21.1
+-- Fixes:
+-- 1) Auto-inject no longer asks for key again after teleport
+-- 2) Auto-inject config is found after teleport
+-- 3) Load Config no longer says "no config found"
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local Workspace = game:GetService("Workspace")
+
+local LP = Players.LocalPlayer
+local Mouse = LP:GetMouse()
+
+local VERSION = "v21.1"
+local SELF_URL = "https://raw.githubusercontent.com/salzzziii/Dropzone-Script/main/Script"
+local UNLOCK_FILE = "dropzone_unlocked.txt"
+local CONFIG_FILE = "knife_config.json"
+local LEGACY_CONFIG_FILE = "dropzone_config.json"
+
+local CONNECTIONS = {}
+local function track(conn)
+    if conn then
+        CONNECTIONS[#CONNECTIONS + 1] = conn
+    end
+    return conn
+end
+
+local function getGenvSafe()
+    if type(getgenv) == "function" then
+        local ok, g = pcall(getgenv)
+        if ok and type(g) == "table" then
+            return g
+        end
+    end
+    return _G
+end
+
+local GENV = getGenvSafe()
+local SHARED = (type(shared) == "table" and shared) or {}
+
+local function writeGlobal(key, value)
+    if type(GENV) == "table" then
+        GENV[key] = value
+    end
+    if type(_G) == "table" then
+        _G[key] = value
+    end
+    if type(shared) == "table" then
+        shared[key] = value
+    end
+    if type(SHARED) == "table" then
+        SHARED[key] = value
+    end
+end
+
+local function readGlobal(key)
+    if type(GENV) == "table" and GENV[key] ~= nil then
+        return GENV[key]
+    end
+    if type(_G) == "table" and _G[key] ~= nil then
+        return _G[key]
+    end
+    if type(shared) == "table" and shared[key] ~= nil then
+        return shared[key]
+    end
+    if type(SHARED) == "table" and SHARED[key] ~= nil then
+        return SHARED[key]
+    end
+    return nil
+end
+
+local function readGlobalString(key)
+    local tables = { GENV, _G, shared, SHARED }
+    for i = 1, #tables do
+        local t = tables[i]
+        if type(t) == "table" then
+            local v = t[key]
+            if type(v) == "string" and #v > 0 then
+                return v
+            end
+        end
+    end
+    return nil
+end
+
+local function isTruthy(v)
+    return v == true or v == 1 or v == "1" or v == "true"
+end
+
+local function anyGlobalTruthy(key)
+    if type(GENV) == "table" and isTruthy(GENV[key]) then
+        return true
+    end
+    if type(_G) == "table" and isTruthy(_G[key]) then
+        return true
+    end
+    if type(shared) == "table" and isTruthy(shared[key]) then
+        return true
+    end
+    if type(SHARED) == "table" and isTruthy(SHARED[key]) then
+        return true
+    end
+    return false
+end
+
+local function readFileSafe(path)
+    if type(readfile) ~= "function" then
+        return nil
+    end
+    local ok, data = pcall(readfile, path)
+    if ok then
+        return data
+    end
+    return nil
+end
+
+local function writeFileSafe(path, data)
+    if type(writefile) ~= "function" then
+        return false
+    end
+    local ok = pcall(writefile, path, data)
+    return ok
+end
+
+-- Duplicate-load latch
+if anyGlobalTruthy("__SALZWARE_KD_RUNNING") then
+    return
+end
+writeGlobal("__SALZWARE_KD_RUNNING", true)
+
+local function checkUnlocked()
+    if anyGlobalTruthy("__SALZWARE_UNLOCKED")
+        or anyGlobalTruthy("__DROPZONE_UNLOCKED")
+        or anyGlobalTruthy("__SALZWARE_KD_AUTOINJECT")
+        or anyGlobalTruthy("__SALZ_UNLOCKED") then
+        return true
+    end
+
+    if isTruthy(__SALZWARE_UNLOCKED)
+        or isTruthy(__DROPZONE_UNLOCKED)
+        or isTruthy(__SALZWARE_KD_AUTOINJECT) then
+        return true
+    end
+
+    local unlocked = readFileSafe(UNLOCK_FILE)
+    if unlocked and tostring(unlocked):match("1") then
+        return true
+    end
+
+    return false
+end
+
+local function markUnlocked()
+    writeGlobal("__SALZWARE_UNLOCKED", true)
+    writeGlobal("__DROPZONE_UNLOCKED", true)
+    __SALZWARE_UNLOCKED = true
+    __DROPZONE_UNLOCKED = true
+    writeFileSafe(UNLOCK_FILE, "1")
+end
+
+local SALZ_KEYS = {
+    [2089565695] = true,
+    [100798011] = true,
+}
+
+local function hashKey(s)
+    local h = 5381
+    for i = 1, #s do
+        h = (h * 33 + string.byte(s, i)) % 4294967296
+    end
+    return h
+end
+
+local function isValidKey(input)
+    if type(input) ~= "string" then
+        return false
+    end
+    local trimmed = input:match("^%s*(.-)%s*$") or input
+    if SALZ_KEYS[hashKey(trimmed)] then
+        return true
+    end
+    if trimmed ~= input and SALZ_KEYS[hashKey(input)] then
+        return true
+    end
+    return false
+end
+
+-- ============================================================
+-- CONFIG
+-- ============================================================
+
+local function defaultConfig()
+    return {
+        aim = {
+            enabled = true,
+            key = Enum.UserInputType.MouseButton2,
+            head = true,
+            bodyPart = "HEAD",
+            priority = "CROSSHAIR",
+            teamCheck = true,
+            wallCheck = true,
+            fov = 120,
+            smoothness = 2,
+            maxDistance = 200,
+            prediction = 4,
+            bots = false,
+        },
+        esp = {
+            enabled = true,
+            boxes = true,
+            names = true,
+            health = true,
+            distance = true,
+            tracers = false,
+            teamCheck = true,
+            skeleton = true,
+            headDot = false,
+            bots = false,
+            maxDistance = 250,
+            visibleCheck = true,
+        },
+        hideKey = Enum.KeyCode.RightShift,
+        watermark = true,
+        autoEnable = true,
+    }
+end
+
+local PRIORITY_LIST = { "NEAREST", "FARTHEST", "LOWEST_HP", "HIGHEST_HP", "CROSSHAIR" }
+local PRIORITY_SET = {
+    NEAREST = true,
+    FARTHEST = true,
+    LOWEST_HP = true,
+    HIGHEST_HP = true,
+    CROSSHAIR = true,
+}
+local BODY_PART_LIST = { "HEAD", "TORSO", "ROOT" }
+
+local function asBool(v, default)
+    if v == nil then return default end
+    if v == true or v == 1 or v == "1" or v == "true" then return true end
+    if v == false or v == 0 or v == "0" or v == "false" then return false end
+    return default
+end
+
+local function asNum(v, default, lo, hi)
+    local n = tonumber(v)
+    if n == nil then n = default end
+    if lo and n < lo then n = lo end
+    if hi and n > hi then n = hi end
+    return n
+end
+
+local function cloneForSave(v)
+    if type(v) == "table" then
+        local out = {}
+        for k, val in pairs(v) do
+            out[k] = cloneForSave(val)
+        end
+        return out
+    elseif typeof(v) == "EnumItem" then
+        return {
+            __enum = v.EnumType.Name,
+            __name = v.Name,
+        }
+    end
+    return v
+end
+
+local function coerceEnum(value, enumTypeName, fallback)
+    if value == nil then
+        return fallback
+    end
+    if typeof(value) == "EnumItem" then
+        return value
+    end
+    if type(value) == "table" and value.__enum and value.__name then
+        local ok, e = pcall(function()
+            return Enum[value.__enum][value.__name]
+        end)
+        if ok and e then
+            return e
+        end
+    end
+    if type(value) == "string" then
+        local t, n = value:match("^([^:]+):(.+)$")
+        if t and n then
+            local ok, e = pcall(function()
+                return Enum[t][n]
+            end)
+            if ok and e then
+                return e
+            end
+        end
+        local ok, e = pcall(function()
+            return Enum[enumTypeName][value]
+        end)
+        if ok and e then
+            return e
+        end
+    end
+    return fallback
+end
+
+local function normalizeConfig(src)
+    local out = defaultConfig()
+    if type(src) ~= "table" then
+        return out
+    end
+
+    local a = type(src.aim) == "table" and src.aim or {}
+    out.aim.enabled = asBool(a.enabled, out.aim.enabled)
+    out.aim.key = coerceEnum(a.key, "UserInputType", out.aim.key)
+    out.aim.head = asBool(a.head, out.aim.head)
+
+    local bp = type(a.bodyPart) == "string" and a.bodyPart:upper() or out.aim.bodyPart
+    if bp ~= "HEAD" and bp ~= "TORSO" and bp ~= "ROOT" then
+        bp = out.aim.bodyPart
+    end
+    out.aim.bodyPart = bp
+
+    local pr = type(a.priority) == "string" and a.priority:upper() or out.aim.priority
+    if not PRIORITY_SET[pr] then
+        pr = out.aim.priority
+    end
+    out.aim.priority = pr
+
+    out.aim.teamCheck = asBool(a.teamCheck, out.aim.teamCheck)
+    out.aim.wallCheck = asBool(a.wallCheck, out.aim.wallCheck)
+    out.aim.fov = asNum(a.fov, out.aim.fov, 40, 500)
+    out.aim.smoothness = asNum(a.smoothness, out.aim.smoothness, 1, 20)
+    out.aim.maxDistance = asNum(a.maxDistance, out.aim.maxDistance, 50, 2000)
+    out.aim.prediction = asNum(a.prediction, out.aim.prediction, 0, 10)
+    out.aim.bots = asBool(a.bots, out.aim.bots)
+
+    local e = type(src.esp) == "table" and src.esp or {}
+    out.esp.enabled = asBool(e.enabled, out.esp.enabled)
+    out.esp.boxes = asBool(e.boxes, out.esp.boxes)
+    out.esp.names = asBool(e.names, out.esp.names)
+    out.esp.health = asBool(e.health, out.esp.health)
+    out.esp.distance = asBool(e.distance, out.esp.distance)
+    out.esp.tracers = asBool(e.tracers, out.esp.tracers)
+    out.esp.teamCheck = asBool(e.teamCheck, out.esp.teamCheck)
+    out.esp.skeleton = asBool(e.skeleton, out.esp.skeleton)
+    out.esp.headDot = asBool(e.headDot, out.esp.headDot)
+    out.esp.bots = asBool(e.bots, out.esp.bots)
+    out.esp.maxDistance = asNum(e.maxDistance, out.esp.maxDistance, 50, 2000)
+    out.esp.visibleCheck = asBool(e.visibleCheck, out.esp.visibleCheck)
+
+    out.hideKey = coerceEnum(src.hideKey, "KeyCode", out.hideKey)
+    out.watermark = asBool(src.watermark, out.watermark)
+    out.autoEnable = asBool(src.autoEnable, out.autoEnable)
+
+    return out
+end
+
+local Config = defaultConfig()
+local CURRENT_CONFIG_HEX = ""
+local LAST_FILE_WRITE = 0
+
+local function toHex(s)
+    local out = {}
+    for i = 1, #s do
+        out[i] = string.format("%02x", string.byte(s, i))
+    end
+    return table.concat(out)
+end
+
+local function fromHex(s)
+    if type(s) ~= "string" or #s % 2 ~= 0 or not s:match("^[0-9a-fA-F]*$") then
+        return nil
+    end
+    local out = {}
+    for i = 1, #s, 2 do
+        out[#out + 1] = string.char(tonumber(s:sub(i, i + 1), 16))
+    end
+    return table.concat(out)
+end
+
+local function jsonEncode(t)
+    local ok, res = pcall(function()
+        return HttpService:JSONEncode(t)
+    end)
+    if ok and type(res) == "string" then
+        return res
+    end
+    return nil
+end
+
+local function jsonDecode(s)
+    local ok, res = pcall(function()
+        return HttpService:JSONDecode(s)
+    end)
+    if ok and type(res) == "table" then
+        return res
+    end
+    return nil
+end
+
+local function decodeConfigPayload(payload)
+    if type(payload) ~= "string" or #payload == 0 then
+        return nil
+    end
+
+    local compact = payload:gsub("%s+", "")
+    if #compact > 0 and #compact % 2 == 0 and compact:match("^[0-9a-fA-F]+$") then
+        local decoded = fromHex(compact)
+        if decoded then
+            local obj = jsonDecode(decoded)
+            if type(obj) == "table" then
+                return obj
+            end
+        end
+    end
+
+    local obj = jsonDecode(payload)
+    if type(obj) == "table" then
+        return obj
+    end
+    return nil
+end
+
+local function getCfgHolder()
+    local holder = Workspace:FindFirstChild("__SalzwareCfgStore")
+    if not holder then
+        local ok, newHolder = pcall(function()
+            local f = Instance.new("Folder")
+            f.Name = "__SalzwareCfgStore"
+            f.Parent = Workspace
+            return f
+        end)
+        if ok then
+            holder = newHolder
+        end
+    end
+    return holder
+end
+
+local function setWorkspaceConfig(hex, json)
+    pcall(function()
+        local holder = getCfgHolder()
+        if not holder then
+            return
+        end
+
+        local sv = holder:FindFirstChild("ConfigHex")
+        if not sv then
+            sv = Instance.new("StringValue")
+            sv.Name = "ConfigHex"
+            sv.Parent = holder
+        end
+        sv.Value = hex or ""
+
+        local sj = holder:FindFirstChild("ConfigJson")
+        if not sj then
+            sj = Instance.new("StringValue")
+            sj.Name = "ConfigJson"
+            sj.Parent = holder
+        end
+        sj.Value = json or ""
+    end)
+end
+
+local function readWorkspaceConfig()
+    local holder = Workspace:FindFirstChild("__SalzwareCfgStore")
+    if not holder then
+        return nil
+    end
+
+    local sv = holder:FindFirstChild("ConfigHex")
+    if sv and type(sv.Value) == "string" and #sv.Value > 0 then
+        return sv.Value
+    end
+
+    local sj = holder:FindFirstChild("ConfigJson")
+    if sj and type(sj.Value) == "string" and #sj.Value > 0 then
+        return sj.Value
+    end
+
+    return nil
+end
+
+local function saveConfig(forceFile)
+    Config = normalizeConfig(Config)
+    local snapshot = cloneForSave(Config)
+    local json = jsonEncode(snapshot)
+    if not json then
+        return false
+    end
+
+    local hex = toHex(json)
+    CURRENT_CONFIG_HEX = hex
+
+    writeGlobal("__SALZWARE_CONFIG_HEX", hex)
+    writeGlobal("__SALZWARE_CONFIG_JSON", json)
+    writeGlobal("__SALZWARE_CONFIG", snapshot)
+
+    __SALZWARE_CONFIG_HEX = hex
+    __SALZWARE_CONFIG_JSON = json
+    __SALZWARE_CONFIG = snapshot
+
+    setWorkspaceConfig(hex, json)
+
+    local now = os.clock()
+    if forceFile or now - LAST_FILE_WRITE >= 0.2 then
+        LAST_FILE_WRITE = now
+        writeFileSafe(CONFIG_FILE, json)
+    end
+
+    return true
+end
+
+local function loadSavedConfig(preferFile)
+    local payloads = {}
+    local function add(v)
+        if type(v) == "string" and #v > 0 then
+            payloads[#payloads + 1] = v
+        end
+    end
+
+    if preferFile then
+        add(readFileSafe(CONFIG_FILE))
+    end
+
+    add(readGlobalString("__SALZWARE_CONFIG_HEX"))
+    add(readGlobalString("__SALZWARE_CONFIG_JSON"))
+    add(readWorkspaceConfig())
+
+    if not preferFile then
+        add(readFileSafe(CONFIG_FILE))
+    end
+
+    add(readFileSafe(LEGACY_CONFIG_FILE))
+
+    for i = 1, #payloads do
+        local obj = decodeConfigPayload(payloads[i])
+        if type(obj) == "table" then
+            Config = normalizeConfig(obj)
+            return true
+        end
+    end
+
+    local gcfg = readGlobal("__SALZWARE_CONFIG")
+    if type(gcfg) == "table" then
+        Config = normalizeConfig(gcfg)
+        return true
+    end
+
+    if type(__SALZWARE_CONFIG) == "table" then
+        Config = normalizeConfig(__SALZWARE_CONFIG)
+        return true
+    end
+
+    return false
+end
+
+local function applyAutoEnable()
+    if Config.autoEnable then
+        Config.aim.enabled = true
+        Config.esp.enabled = true
+    end
+end
+
+local function markChanged()
+    saveConfig(false)
+end
+
+-- ============================================================
+-- AUTO-INJECT / TELEPORT
+-- ============================================================
+
+local function getQueueTeleport()
+    local f = queue_on_teleport or queueteleport
+    if type(f) == "function" then
+        return f
+    end
+    if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then
+        return syn.queue_on_teleport
+    end
+    if type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then
+        return fluxus.queue_on_teleport
+    end
+    if type(codex) == "table" and type(codex.queue_on_teleport) == "function" then
+        return codex.queue_on_teleport
+    end
+    return nil
+end
+
+local function buildTeleportQueue(hex)
+    local payload = tostring(hex or "")
+    local url = tostring(SELF_URL)
+
+    return string.format([[
+local function __salzEnv()
+    local ok, g = pcall(function()
+        if type(getgenv) == "function" then
+            return getgenv()
+        end
+        return _G
+    end)
+    if ok and type(g) == "table" then
+        return g
+    end
+    return _G
+end
+
+pcall(function()
+    local g = __salzEnv()
+
+    local function __set(k, v)
+        if type(g) == "table" then g[k] = v end
+        if type(_G) == "table" then _G[k] = v end
+        if type(shared) == "table" then shared[k] = v end
+    end
+
+    __set("__SALZWARE_KD_RUNNING", false)
+    __set("__DROPZONE_RUNNING", false)
+    __set("__SALZWARE_UNLOCKED", true)
+    __set("__DROPZONE_UNLOCKED", true)
+    __set("__SALZWARE_KD_AUTOINJECT", true)
+
+    local hex = %q
+    if type(hex) == "string" and #hex > 0 then
+        __set("__SALZWARE_CONFIG_HEX", hex)
+    end
+
+    pcall(function()
+        if type(writefile) == "function" then
+            writefile("dropzone_unlocked.txt", "1")
+        end
+    end)
+
+    local okHttp, src = pcall(function()
+        return game:HttpGet(%q)
+    end)
+
+    if not okHttp or type(src) ~= "string" or #src < 100 then
+        okHttp, src = pcall(function()
+            return game:HttpGetAsync(%q)
+        end)
+    end
+
+    if not okHttp or type(src) ~= "string" or #src < 100 then
+        return
+    end
+
+    if type(loadstring) ~= "function" then
+        return
+    end
+
+    local okL, fn = pcall(loadstring, src)
+    if okL and type(fn) == "function" then
+        pcall(fn)
+    end
+end)
+]], payload, url, url)
+end
+
+local function hookTeleport()
+    local queueFn = getQueueTeleport()
+    if type(queueFn) ~= "function" then
+        return
+    end
+
+    local lastQueue = 0
+
+    local function queueNow()
+        local now = os.clock()
+        if now - lastQueue < 2 then
+            return
+        end
+        lastQueue = now
+
+        local json = jsonEncode(cloneForSave(Config))
+        if json then
+            CURRENT_CONFIG_HEX = toHex(json)
+            writeGlobal("__SALZWARE_CONFIG_HEX", CURRENT_CONFIG_HEX)
+            __SALZWARE_CONFIG_HEX = CURRENT_CONFIG_HEX
+        end
+
+        pcall(queueFn, buildTeleportQueue(CURRENT_CONFIG_HEX))
+    end
+
+    local ok, conn = pcall(function()
+        return LP.OnTeleport:Connect(function(state)
+            if state == Enum.TeleportState.Started then
+                queueNow()
+            end
+        end)
+    end)
+
+    if ok and conn then
+        track(conn)
+    end
+end
+
+-- ============================================================
+-- TARGET / AIM
+-- ============================================================
+
+local function getRoot(model)
+    if not model then
+        return nil
+    end
+    return model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("RootPart")
+end
+
+local function getHumanoid(model)
+    if not model then
+        return nil
+    end
+    return model:FindFirstChildOfClass("Humanoid")
+end
+
+local function getHead(model)
+    if not model then
+        return nil
+    end
+    return model:FindFirstChild("Head")
+end
+
+local function getTorso(model)
+    if not model then
+        return nil
+    end
+    return model:FindFirstChild("UpperTorso")
+        or model:FindFirstChild("Torso")
+        or getRoot(model)
+end
+
+local function sameTeam(player)
+    if not player then
+        return false
+    end
+    local lpTeam = LP.Team
+    return lpTeam ~= nil and player.Team == lpTeam
+end
+
+local function canSeeModel(model, targetPos, origin)
+    if not targetPos then
+        return false
+    end
+
+    local cam = Workspace.CurrentCamera
+    local startPos = origin
+    if not startPos then
+        if cam then
+            startPos = cam.CFrame.Position
+        else
+            local localRoot = getRoot(LP.Character)
+            startPos = localRoot and localRoot.Position
+        end
+    end
+    if not startPos then
+        return false
+    end
+
+    local dir = targetPos - startPos
+    local dist = dir.Magnitude
+    if dist < 0.5 then
+        return true
+    end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.IgnoreWater = true
+
+    local filter = {}
+    if LP.Character then
+        filter[#filter + 1] = LP.Character
+    end
+    if model then
+        filter[#filter + 1] = model
+    end
+    params.FilterDescendantsInstances = filter
+
+    local ok, result = pcall(function()
+        return Workspace:Raycast(startPos, dir, params)
+    end)
+    if not ok then
+        return true
+    end
+
+    return result == nil
+end
+
+local function makeTarget(model, humanoid, player)
+    local root = getRoot(model)
+    local head = getHead(model) or root
+    local torso = getTorso(model) or root
+
+    if not root or not humanoid or humanoid.Health <= 0 then
+        return nil
+    end
+
+    return {
+        model = model,
+        humanoid = humanoid,
+        root = root,
+        head = head,
+        torso = torso,
+        player = player,
+        kind = player and "player" or "bot",
+        displayName = player and (player.DisplayName or player.Name) or ("[BOT] " .. model.Name),
+    }
+end
+
+local PLAYER_CACHE = {}
+local PLAYER_CACHE_AT = 0
+local PLAYER_CACHE_INTERVAL = 0.08
+
+local BOT_TARGETS = {}
+local BOT_CACHE_AT = 0
+local BOT_CACHE_INTERVAL = 0.6
+
+local function updatePlayerCache(force)
+    local now = os.clock()
+    if not force and now - PLAYER_CACHE_AT < PLAYER_CACHE_INTERVAL then
+        return
+    end
+    PLAYER_CACHE_AT = now
+
+    local out = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP then
+            local char = p.Character
+            if char then
+                local hum = getHumanoid(char)
+                local root = getRoot(char)
+                if hum and root and hum.Health > 0 then
+                    local t = makeTarget(char, hum, p)
+                    if t then
+                        out[#out + 1] = t
+                    end
+                end
+            end
+        end
+    end
+    PLAYER_CACHE = out
+end
+
+local function botsNeeded()
+    return (Config.aim.enabled and Config.aim.bots) or (Config.esp.enabled and Config.esp.bots)
+end
+
+local function scanBots(force)
+    local now = os.clock()
+    if not force and now - BOT_CACHE_AT < BOT_CACHE_INTERVAL then
+        return
+    end
+    BOT_CACHE_AT = now
+
+    if not botsNeeded() then
+        BOT_TARGETS = {}
+        return
+    end
+
+    local out = {}
+    local seen = {}
+
+    local ok, descendants = pcall(function()
+        return Workspace:GetDescendants()
+    end)
+    if not ok then
+        return
+    end
+
+    for _, inst in ipairs(descendants) do
+        if inst:IsA("Humanoid") then
+            local model = inst.Parent
+            if model and not seen[model] then
+                local player = Players:GetPlayerFromCharacter(model)
+                if not player and (not LP.Character or not model:IsDescendantOf(LP.Character)) then
+                    local root = getRoot(model)
+                    if root and inst.Health > 0 then
+                        local t = makeTarget(model, inst, nil)
+                        if t then
+                            seen[model] = true
+                            out[#out + 1] = t
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    BOT_TARGETS = out
+end
+
+local function getBaseTargets(includeBots, force)
+    updatePlayerCache(force)
+
+    local out = {}
+    for i = 1, #PLAYER_CACHE do
+        out[#out + 1] = PLAYER_CACHE[i]
+    end
+
+    if includeBots then
+        scanBots(force)
+        for i = 1, #BOT_TARGETS do
+            out[#out + 1] = BOT_TARGETS[i]
+        end
+    end
+
+    return out
+end
+
+local function isInputDown(input)
+    if typeof(input) ~= "EnumItem" then
+        return false
+    end
+
+    local ok, isMouse = pcall(function()
+        return input.EnumType == Enum.UserInputType
+    end)
+    if ok and isMouse then
+        local ok2, res = pcall(function()
+            return UserInputService:IsMouseButtonPressed(input)
+        end)
+        return ok2 and res == true
+    end
+
+    local ok3, isKey = pcall(function()
+        return input.EnumType == Enum.KeyCode
+    end)
+    if ok3 and isKey then
+        local ok4, res = pcall(function()
+            return UserInputService:IsKeyDown(input)
+        end)
+        return ok4 and res == true
+    end
+
+    return false
+end
+
+local function getAimPart(t)
+    local bp = Config.aim.bodyPart
+    if bp == "HEAD" then
+        return t.head or t.root
+    elseif bp == "TORSO" then
+        return t.torso or t.root
+    end
+    return t.root
+end
+
+local function getPredictedPos(t, part)
+    local pos = part.Position
+    local pred = Config.aim.prediction
+    if pred > 0 then
+        local vel = t.root.AssemblyLinearVelocity
+        if vel and vel.Magnitude <= 120 then
+            pos = pos + vel * (pred * 0.02)
+        end
+    end
+    return pos
+end
+
+local function selectAimTarget()
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        return nil
+    end
+
+    local vp = cam.ViewportSize
+    local center = Vector2.new(vp.X / 2, vp.Y / 2)
+    local origin = cam.CFrame.Position
+
+    local targets = getBaseTargets(Config.aim.bots)
+    local best = nil
+    local bestScore = math.huge
+
+    for i = 1, #targets do
+        local t = targets[i]
+
+        local skip = false
+        if Config.aim.teamCheck and t.player and sameTeam(t.player) then
+            skip = true
+        end
+
+        if not skip then
+            local part = getAimPart(t)
+            local pos = getPredictedPos(t, part)
+            local screen = cam:WorldToViewportPoint(pos)
+
+            if screen.Z > 0 then
+                local dist = (pos - origin).Magnitude
+                if dist <= Config.aim.maxDistance then
+                    local sx = screen.X - center.X
+                    local sy = screen.Y - center.Y
+                    local fovDist = math.sqrt(sx * sx + sy * sy)
+
+                    if fovDist <= Config.aim.fov then
+                        local visible = true
+                        if Config.aim.wallCheck then
+                            visible = canSeeModel(t.model, pos, origin)
+                        end
+
+                        if visible then
+                            local priority = Config.aim.priority
+                            local score
+
+                            if priority == "CROSSHAIR" then
+                                score = sx * sx + sy * sy
+                            elseif priority == "NEAREST" then
+                                score = dist
+                            elseif priority == "FARTHEST" then
+                                score = -dist
+                            elseif priority == "LOWEST_HP" then
+                                score = t.humanoid.Health
+                            elseif priority == "HIGHEST_HP" then
+                                score = -t.humanoid.Health
+                            else
+                                score = dist
+                            end
+
+                            if score < bestScore then
+                                bestScore = score
+                                best = {
+                                    target = t,
+                                    pos = pos,
+                                    screen = screen,
+                                    dist = dist,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return best
+end
+
+local function handleAim()
+    if not Config.aim.enabled then
+        return
+    end
+    if not isInputDown(Config.aim.key) then
+        return
+    end
+
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        return
+    end
+
+    local best = selectAimTarget()
+    if not best then
+        return
+    end
+
+    local alpha = 1 / math.max(Config.aim.smoothness or 1, 1)
+    local screenPos = Vector2.new(best.screen.X, best.screen.Y)
+
+    local moveFn = nil
+    if type(mouseMoveRel) == "function" then
+        moveFn = mouseMoveRel
+    elseif type(mousemoverel) == "function" then
+        moveFn = mousemoverel
+    elseif type(mouse_move_rel) == "function" then
+        moveFn = mouse_move_rel
+    end
+
+    if moveFn then
+        local dx = (screenPos.X - Mouse.X) * alpha
+        local dy = (screenPos.Y - Mouse.Y) * alpha
+        local ok = pcall(moveFn, dx, dy)
+        if ok then
+            return
+        end
+    end
+
+    local camPos = cam.CFrame.Position
+    local goal = CFrame.lookAt(camPos, best.pos)
+    cam.CFrame = cam.CFrame:Lerp(goal, alpha)
+end
+
+-- ============================================================
+-- ESP
+-- ============================================================
+
+local HAS_DRAWING = (Drawing ~= nil and type(Drawing.new) == "function")
+
+local function newDrawing(kind)
+    if not HAS_DRAWING then
+        return nil
+    end
+    local ok, obj = pcall(function()
+        return Drawing.new(kind)
+    end)
+    if ok then
+        return obj
+    end
+    return nil
+end
+
+local function setProps(obj, props)
+    if not obj then
+        return
+    end
+    for k, v in pairs(props) do
+        pcall(function()
+            obj[k] = v
+        end)
+    end
+end
+
+local function removeDrawing(d)
+    if not d then
+        return
+    end
+    pcall(function()
+        if type(d.Remove) == "function" then
+            d:Remove()
+        elseif type(d.Destroy) == "function" then
+            d:Destroy()
+        end
+    end)
+end
+
+local ESP_GOOD = Color3.fromRGB(0, 255, 140)
+local ESP_DANGER = Color3.fromRGB(255, 70, 70)
+local ESP_ACCENT = Color3.fromRGB(0, 220, 255)
+
+local SKELETON_PAIRS = {
+    { "Head", "UpperTorso" },
+    { "UpperTorso", "LowerTorso" },
+    { "UpperTorso", "LeftUpperArm" },
+    { "LeftUpperArm", "LeftLowerArm" },
+    { "UpperTorso", "RightUpperArm" },
+    { "RightUpperArm", "RightLowerArm" },
+    { "LowerTorso", "LeftUpperLeg" },
+    { "LowerTorso", "RightUpperLeg" },
+    { "LeftUpperLeg", "LeftLowerLeg" },
+    { "RightUpperLeg", "RightLowerLeg" },
+}
+
+local R6_SKELETON_PAIRS = {
+    { "Head", "Torso" },
+    { "Torso", "Left Arm" },
+    { "Torso", "Right Arm" },
+    { "Torso", "Left Leg" },
+    { "Torso", "Right Leg" },
+}
+
+local ESP_OBJECTS = {}
+
+local function createEspObject()
+    local o = {
+        box = newDrawing("Square"),
+        name = newDrawing("Text"),
+        healthBg = newDrawing("Square"),
+        health = newDrawing("Square"),
+        dist = newDrawing("Text"),
+        tracer = newDrawing("Line"),
+        headDot = newDrawing("Circle"),
+        skelLines = {},
+    }
+
+    setProps(o.box, {
+        Filled = false,
+        Thickness = 1,
+        Transparency = 1,
+        Visible = false,
+    })
+    setProps(o.name, {
+        Text = "",
+        Size = 13,
+        Center = true,
+        Outline = true,
+        OutlineColor = Color3.new(0, 0, 0),
+        Transparency = 1,
+        Visible = false,
+    })
+    setProps(o.healthBg, {
+        Filled = true,
+        Transparency = 0.4,
+        Visible = false,
+    })
+    setProps(o.health, {
+        Filled = true,
+        Transparency = 0,
+        Visible = false,
+    })
+    setProps(o.dist, {
+        Text = "",
+        Size = 12,
+        Center = true,
+        Outline = true,
+        OutlineColor = Color3.new(0, 0, 0),
+        Transparency = 1,
+        Visible = false,
+    })
+    setProps(o.tracer, {
+        Thickness = 1,
+        Transparency = 1,
+        Visible = false,
+    })
+    setProps(o.headDot, {
+        Radius = 4,
+        Filled = true,
+        Transparency = 1,
+        Visible = false,
+    })
+
+    return o
+end
+
+local function ensureSkeletonLines(o, count)
+    while #o.skelLines < count do
+        local line = newDrawing("Line")
+        if not line then
+            break
+        end
+        setProps(line, {
+            Thickness = 1,
+            Transparency = 1,
+            Visible = false,
+        })
+        o.skelLines[#o.skelLines + 1] = line
+    end
+end
+
+local function hideEspObject(o)
+    if not o then
+        return
+    end
+    setProps(o.box, { Visible = false })
+    setProps(o.name, { Visible = false })
+    setProps(o.healthBg, { Visible = false })
+    setProps(o.health, { Visible = false })
+    setProps(o.dist, { Visible = false })
+    setProps(o.tracer, { Visible = false })
+    setProps(o.headDot, { Visible = false })
+    for i = 1, #o.skelLines do
+        setProps(o.skelLines[i], { Visible = false })
+    end
+end
+
+local function destroyEspObject(o)
+    if not o then
+        return
+    end
+    removeDrawing(o.box)
+    removeDrawing(o.name)
+    removeDrawing(o.healthBg)
+    removeDrawing(o.health)
+    removeDrawing(o.dist)
+    removeDrawing(o.tracer)
+    removeDrawing(o.headDot)
+    for i = 1, #o.skelLines do
+        removeDrawing(o.skelLines[i])
+    end
+end
+
+local function clearAllESP()
+    for model, o in pairs(ESP_OBJECTS) do
+        destroyEspObject(o)
+        ESP_OBJECTS[model] = nil
+    end
+    ESP_OBJECTS = {}
+end
+
+local function computeBox(model, cam)
+    if not model or not cam then
+        return nil
+    end
+
+    local ok, cf, size = pcall(function()
+        local c, s = model:GetBoundingBox()
+        return c, s
+    end)
+
+    if not ok or not cf or not size then
+        return nil
+    end
+
+    local hx, hy, hz = size.X / 2, size.Y / 2, size.Z / 2
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+
+    for sx = -1, 1, 2 do
+        for sy = -1, 1, 2 do
+            for sz = -1, 1, 2 do
+                local pos = (cf * CFrame.new(sx * hx, sy * hy, sz * hz)).Position
+                local screen = cam:WorldToViewportPoint(pos)
+                if screen.Z <= 0 then
+                    return nil
+                end
+                if screen.X < minX then minX = screen.X end
+                if screen.X > maxX then maxX = screen.X end
+                if screen.Y < minY then minY = screen.Y end
+                if screen.Y > maxY then maxY = screen.Y end
+            end
+        end
+    end
+
+    local w = maxX - minX
+    local h = maxY - minY
+    if w < 2 or h < 2 then
+        return nil
+    end
+
+    return {
+        topLeft = Vector2.new(minX, minY),
+        size = Vector2.new(w, h),
+        center = Vector2.new((minX + maxX) / 2, (minY + maxY) / 2),
+        bottom = Vector2.new((minX + maxX) / 2, maxY),
+    }
+end
+
+local ESP_INTERVAL = 0.022
+local SKEL_INTERVAL = 0.045
+local lastEspAt = 0
+local lastSkelAt = 0
+
+local function updateESP(now)
+    if not Config.esp.enabled or not HAS_DRAWING then
+        if next(ESP_OBJECTS) ~= nil then
+            clearAllESP()
+        end
+        return
+    end
+
+    if now - lastEspAt < ESP_INTERVAL then
+        return
+    end
+    lastEspAt = now
+
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        if next(ESP_OBJECTS) ~= nil then
+            clearAllESP()
+        end
+        return
+    end
+
+    local doSkel = (now - lastSkelAt >= SKEL_INTERVAL)
+    if doSkel then
+        lastSkelAt = now
+    end
+
+    local vp = cam.ViewportSize
+    local localRoot = getRoot(LP.Character)
+    local localPos = localRoot and localRoot.Position or cam.CFrame.Position
+
+    local targets = getBaseTargets(Config.esp.bots)
+    local seen = {}
+
+    for i = 1, #targets do
+        local t = targets[i]
+        seen[t.model] = true
+
+        local skip = false
+        if Config.esp.teamCheck and t.player and sameTeam(t.player) then
+            skip = true
+        end
+
+        local dist = (t.root.Position - localPos).Magnitude
+        local inRange = dist <= Config.esp.maxDistance
+        local o = ESP_OBJECTS[t.model]
+
+        if skip or not inRange then
+            if o then
+                hideEspObject(o)
+            end
+        else
+            local boxRect = computeBox(t.model, cam)
+
+            if not boxRect then
+                if o then
+                    hideEspObject(o)
+                end
+            else
+                if not o then
+                    o = createEspObject()
+                    ESP_OBJECTS[t.model] = o
+                end
+
+                local visible = true
+                if Config.esp.visibleCheck then
+                    visible = canSeeModel(t.model, t.head.Position, cam.CFrame.Position)
+                end
+
+                local color = ESP_ACCENT
+                if Config.esp.visibleCheck then
+                    color = visible and ESP_GOOD or ESP_DANGER
+                end
+
+                setProps(o.box, {
+                    Visible = Config.esp.boxes == true,
+                    Color = color,
+                    Position = boxRect.topLeft,
+                    Size = boxRect.size,
+                    Transparency = 0,
+                })
+
+                setProps(o.name, {
+                    Visible = Config.esp.names == true,
+                    Text = t.displayName,
+                    Color = color,
+                    Position = Vector2.new(boxRect.center.X, boxRect.topLeft.Y - 12),
+                    Transparency = 0,
+                })
+
+                if Config.esp.health then
+                    local maxHp = math.max(t.humanoid.MaxHealth, 1)
+                    local frac = math.clamp(t.humanoid.Health / maxHp, 0, 1)
+                    local barW = 3
+                    local barX = boxRect.topLeft.X - 6
+                    setProps(o.healthBg, {
+                        Visible = true,
+                        Color = Color3.new(0, 0, 0),
+                        Position = Vector2.new(barX, boxRect.topLeft.Y),
+                        Size = Vector2.new(barW, boxRect.size.Y),
+                        Transparency = 0.4,
+                    })
+                    setProps(o.health, {
+                        Visible = true,
+                        Color = Color3.fromRGB(
+                            math.floor(255 * (1 - frac)),
+                            math.floor(255 * frac),
+                            0
+                        ),
+                        Position = Vector2.new(barX, boxRect.topLeft.Y + boxRect.size.Y * (1 - frac)),
+                        Size = Vector2.new(barW, boxRect.size.Y * frac),
+                        Transparency = 0,
+                    })
+                else
+                    setProps(o.healthBg, { Visible = false })
+                    setProps(o.health, { Visible = false })
+                end
+
+                if Config.esp.distance then
+                    local shownDist = math.floor(dist + 0.5)
+                    setProps(o.dist, {
+                        Visible = true,
+                        Text = tostring(shownDist) .. "m",
+                        Color = color,
+                        Position = Vector2.new(boxRect.center.X, boxRect.bottom.Y + 10),
+                        Transparency = 0,
+                    })
+                else
+                    setProps(o.dist, { Visible = false })
+                end
+
+                if Config.esp.tracers then
+                    setProps(o.tracer, {
+                        Visible = true,
+                        Color = color,
+                        From = Vector2.new(vp.X / 2, vp.Y),
+                        To = boxRect.bottom,
+                        Transparency = 0,
+                    })
+                else
+                    setProps(o.tracer, { Visible = false })
+                end
+
+                if Config.esp.headDot then
+                    local hs = cam:WorldToViewportPoint(t.head.Position)
+                    if hs.Z > 0 then
+                        setProps(o.headDot, {
+                            Visible = true,
+                            Position = Vector2.new(hs.X, hs.Y),
+                            Radius = 4,
+                            Color = color,
+                            Filled = true,
+                            Transparency = 0,
+                        })
+                    else
+                        setProps(o.headDot, { Visible = false })
+                    end
+                else
+                    setProps(o.headDot, { Visible = false })
+                end
+
+                if not Config.esp.skeleton then
+                    for j = 1, #o.skelLines do
+                        setProps(o.skelLines[j], { Visible = false })
+                    end
+                elseif doSkel then
+                    local isR15 = t.model:FindFirstChild("UpperTorso") ~= nil
+                        or (t.humanoid.RigType == Enum.HumanoidRigType.R15)
+                    local pairsList = isR15 and SKELETON_PAIRS or R6_SKELETON_PAIRS
+
+                    ensureSkeletonLines(o, #pairsList)
+
+                    for j = 1, #pairsList do
+                        local line = o.skelLines[j]
+                        local a = t.model:FindFirstChild(pairsList[j][1])
+                        local b = t.model:FindFirstChild(pairsList[j][2])
+
+                        if line and a and b then
+                            local sa = cam:WorldToViewportPoint(a.Position)
+                            local sb = cam:WorldToViewportPoint(b.Position)
+                            if sa.Z > 0 and sb.Z > 0 then
+                                setProps(line, {
+                                    Visible = true,
+                                    From = Vector2.new(sa.X, sa.Y),
+                                    To = Vector2.new(sb.X, sb.Y),
+                                    Color = color,
+                                    Thickness = 1,
+                                    Transparency = 0,
+                                })
+                            else
+                                setProps(line, { Visible = false })
+                            end
+                        elseif line then
+                            setProps(line, { Visible = false })
+                        end
+                    end
+
+                    for j = #pairsList + 1, #o.skelLines do
+                        setProps(o.skelLines[j], { Visible = false })
+                    end
+                end
+            end
+        end
+    end
+
+    local removeList = {}
+    for model, o in pairs(ESP_OBJECTS) do
+        if not seen[model] or not model or not model.Parent then
+            removeList[#removeList + 1] = model
+        end
+    end
+
+    for i = 1, #removeList do
+        local model = removeList[i]
+        local o = ESP_OBJECTS[model]
+        if o then
+            destroyEspObject(o)
+            ESP_OBJECTS[model] = nil
+        end
+    end
+end
+
+-- ============================================================
+-- UI
+-- ============================================================
+
+local COLORS = {
+    bg = Color3.fromRGB(16, 17, 22),
+    header = Color3.fromRGB(22, 24, 31),
+    panel = Color3.fromRGB(22, 24, 31),
+    btn = Color3.fromRGB(48, 52, 66),
+    text = Color3.fromRGB(235, 238, 245),
+    accent = Color3.fromRGB(0, 210, 145),
+    danger = Color3.fromRGB(210, 55, 70),
+    sliderBg = Color3.fromRGB(55, 58, 72),
+}
+
+local function create(className, props, parent)
+    local inst = Instance.new(className)
+    local parentToSet = parent
+    if not parentToSet and type(props) == "table" then
+        parentToSet = props.Parent
+    end
+
+    for k, v in pairs(props or {}) do
+        if k ~= "Parent" then
+            pcall(function()
+                inst[k] = v
+            end)
+        end
+    end
+
+    if parentToSet then
+        inst.Parent = parentToSet
+    end
+    return inst
+end
+
+local function round(inst, radius)
+    if not inst then
+        return
+    end
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 6)
+    c.Parent = inst
+end
+
+local function makeDraggable(frame, dragArea)
+    local dragging = false
+    local dragStart = nil
+    local startPos = nil
+
+    track(dragArea.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+
+            local c
+            c = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                    if c then
+                        c:Disconnect()
+                    end
+                end
+            end)
+            track(c)
+        end
+    end))
+
+    track(UserInputService.InputChanged:Connect(function(input)
+        if dragging and dragStart and startPos
+            and (input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+end
+
+local MAIN_GUI = nil
+local OVERLAY_GUI = nil
+local LOADER_GUI = nil
+local UI_FRAME = nil
+local WATERMARK_LABEL = nil
+local STATUS_LABEL = nil
+
+local UI_REFRESH = {}
+local TAB_PANELS = {}
+local TAB_BUTTONS = {}
+local activeSlider = nil
+local bindingTarget = nil
+local bindingStarted = 0
+local STARTED = false
+local LOOP_STARTED = false
+
+local function refreshWatermark()
+    if WATERMARK_LABEL then
+        WATERMARK_LABEL.Visible = Config.watermark == true
+    end
+end
+
+local function setStatus(text)
+    if STATUS_LABEL then
+        STATUS_LABEL.Text = tostring(text)
+    end
+end
+
+local function refreshAllUI()
+    for i = 1, #UI_REFRESH do
+        pcall(UI_REFRESH[i])
+    end
+    refreshWatermark()
+end
+
+local function enumName(v)
+    if v == nil then
+        return "None"
+    end
+    local ok, name = pcall(function()
+        return v.Name
+    end)
+    if ok and type(name) == "string" then
+        return name
+    end
+    return tostring(v)
+end
+
+local function addToggle(parent, text, getter, setter)
+    local row = create("Frame", {
+        Size = UDim2.new(1, -8, 0, 28),
+        BackgroundTransparency = 1,
+    }, parent)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = text,
+        Font = Enum.Font.Gotham,
+        TextSize = 14,
+        TextColor3 = COLORS.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Size = UDim2.new(1, -64, 1, 0),
+        Position = UDim2.new(0, 4, 0, 0),
+    }, row)
+
+    local btn = create("TextButton", {
+        Size = UDim2.new(0, 54, 0, 22),
+        Position = UDim2.new(1, -54, 0, 3),
+        BackgroundColor3 = COLORS.btn,
+        BorderSizePixel = 0,
+        TextColor3 = COLORS.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        AutoButtonColor = false,
+    }, row)
+    round(btn, 5)
+
+    local function refresh()
+        local v = getter() and true or false
+        btn.Text = v and "ON" or "OFF"
+        btn.BackgroundColor3 = v and COLORS.accent or COLORS.btn
+    end
+
+    track(btn.MouseButton1Click:Connect(function()
+        setter(not getter())
+        markChanged()
+        refresh()
+    end))
+
+    UI_REFRESH[#UI_REFRESH + 1] = refresh
+    refresh()
+    return row
+end
+
+local function addCycle(parent, text, list, getter, setter)
+    local row = create("Frame", {
+        Size = UDim2.new(1, -8, 0, 28),
+        BackgroundTransparency = 1,
+    }, parent)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = text,
+        Font = Enum.Font.Gotham,
+        TextSize = 14,
+        TextColor3 = COLORS.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Size = UDim2.new(1, -164, 1, 0),
+        Position = UDim2.new(0, 4, 0, 0),
+    }, row)
+
+    local btn = create("TextButton", {
+        Size = UDim2.new(0, 154, 0, 22),
+        Position = UDim2.new(1, -154, 0, 3),
+        BackgroundColor3 = COLORS.btn,
+        BorderSizePixel = 0,
+        TextColor3 = COLORS.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        AutoButtonColor = false,
+    }, row)
+    round(btn, 5)
+
+    local function refresh()
+        btn.Text = tostring(getter())
+    end
+
+    track(btn.MouseButton1Click:Connect(function()
+        local current = tostring(getter())
+        local idx = 1
+        for i = 1, #list do
+            if list[i] == current then
+                idx = i
+                break
+            end
+        end
+        idx = idx % #list + 1
+        setter(list[idx])
+        markChanged()
+        refresh()
+    end))
+
+    UI_REFRESH[#UI_REFRESH + 1] = refresh
+    refresh()
+    return row
+end
+
+local function addKeybind(parent, text, getter, setter, allowMouse)
+    local row = create("Frame", {
+        Size = UDim2.new(1, -8, 0, 28),
+        BackgroundTransparency = 1,
+    }, parent)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = text,
+        Font = Enum.Font.Gotham,
+        TextSize = 14,
+        TextColor3 = COLORS.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Size = UDim2.new(1, -164, 1, 0),
+        Position = UDim2.new(0, 4, 0, 0),
+    }, row)
+
+    local btn = create("TextButton", {
+        Size = UDim2.new(0, 154, 0, 22),
+        Position = UDim2.new(1, -154, 0, 3),
+        BackgroundColor3 = COLORS.btn,
+        BorderSizePixel = 0,
+        TextColor3 = COLORS.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        AutoButtonColor = false,
+    }, row)
+    round(btn, 5)
+
+    local function refresh()
+        btn.Text = enumName(getter())
+    end
+
+    track(btn.MouseButton1Click:Connect(function()
+        bindingTarget = {
+            getter = getter,
+            setter = setter,
+            allowMouse = allowMouse,
+            button = btn,
+            refresh = refresh,
+        }
+        bindingStarted = os.clock()
+        btn.Text = "Press..."
+    end))
+
+    UI_REFRESH[#UI_REFRESH + 1] = refresh
+    refresh()
+    return row
+end
+
+local function addSlider(parent, text, minVal, maxVal, getter, setter)
+    local row = create("Frame", {
+        Size = UDim2.new(1, -8, 0, 44),
+        BackgroundTransparency = 1,
+    }, parent)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = text,
+        Font = Enum.Font.Gotham,
+        TextSize = 14,
+        TextColor3 = COLORS.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Size = UDim2.new(1, -70, 0, 18),
+        Position = UDim2.new(0, 4, 0, 0),
+    }, row)
+
+    local val = create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = "",
+        Font = Enum.Font.Code,
+        TextSize = 13,
+        TextColor3 = COLORS.accent,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Size = UDim2.new(0, 64, 0, 18),
+        Position = UDim2.new(1, -64, 0, 0),
+    }, row)
+
+    local trackBtn = create("TextButton", {
+        Size = UDim2.new(1, -8, 0, 6),
+        Position = UDim2.new(0, 4, 0, 26),
+        BackgroundColor3 = COLORS.sliderBg,
+        BorderSizePixel = 0,
+        Text = "",
+        AutoButtonColor = false,
+    }, row)
+
+    local fill = create("Frame", {
+        Size = UDim2.new(0, 0, 1, 0),
+        BackgroundColor3 = COLORS.accent,
+        BorderSizePixel = 0,
+    }, trackBtn)
+    round(fill, 3)
+
+    local knob = create("Frame", {
+        Size = UDim2.new(0, 12, 0, 12),
+        Position = UDim2.new(0, 0, 0.5, 0),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        BackgroundColor3 = Color3.fromRGB(235, 235, 240),
+        BorderSizePixel = 0,
+    }, trackBtn)
+    round(knob, 6)
+
+    local function refresh()
+        local value = tonumber(getter()) or minVal
+        local frac = 0
+        if maxVal > minVal then
+            frac = (value - minVal) / (maxVal - minVal)
+        end
+        frac = math.clamp(frac, 0, 1)
+
+        fill.Size = UDim2.new(frac, 0, 1, 0)
+        knob.Position = UDim2.new(frac, 0, 0.5, 0)
+        val.Text = tostring(math.floor(value + 0.5))
+    end
+
+    local function updateFromX(x)
+        local absPos = trackBtn.AbsolutePosition.X
+        local absSize = trackBtn.AbsoluteSize.X
+        if absSize <= 0 then
+            return
+        end
+
+        local frac = math.clamp((x - absPos) / absSize, 0, 1)
+        local value = math.floor((minVal + (maxVal - minVal) * frac) + 0.5)
+        if value < minVal then value = minVal end
+        if value > maxVal then value = maxVal end
+
+        setter(value)
+        markChanged()
+        refresh()
+    end
+
+    track(trackBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            activeSlider = updateFromX
+            updateFromX(input.Position.X)
+        end
+    end))
+
+    UI_REFRESH[#UI_REFRESH + 1] = refresh
+    refresh()
+    return row
+end
+
+local function addButton(parent, text, callback, color)
+    local btn = create("TextButton", {
+        Size = UDim2.new(1, -8, 0, 32),
+        BackgroundColor3 = color or COLORS.btn,
+        BorderSizePixel = 0,
+        Text = text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 14,
+        TextColor3 = COLORS.text,
+        AutoButtonColor = false,
+    }, parent)
+    round(btn, 6)
+
+    track(btn.MouseButton1Click:Connect(function()
+        pcall(callback)
+    end))
+
+    return btn
+end
+
+local function addStatusLabel(parent)
+    local lbl = create("TextLabel", {
+        Size = UDim2.new(1, -8, 0, 20),
+        BackgroundTransparency = 1,
+        Text = "Ready",
+        Font = Enum.Font.Code,
+        TextSize = 12,
+        TextColor3 = COLORS.accent,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextWrapped = true,
+    }, parent)
+    return lbl
+end
+
+local function switchTab(key)
+    for k, panel in pairs(TAB_PANELS) do
+        if panel and panel.Parent then
+            panel.Visible = (k == key)
+        end
+    end
+    for k, btn in pairs(TAB_BUTTONS) do
+        if btn and btn.Parent then
+            btn.BackgroundColor3 = (k == key) and COLORS.accent or COLORS.btn
+        end
+    end
+end
+
+local function unloadScript()
+    clearAllESP()
+
+    for i = 1, #CONNECTIONS do
+        local c = CONNECTIONS[i]
+        if c then
+            pcall(function()
+                if type(c.Disconnect) == "function" then
+                    c:Disconnect()
+                end
+            end)
+        end
+    end
+    CONNECTIONS = {}
+
+    if MAIN_GUI then
+        pcall(function() MAIN_GUI:Destroy() end)
+    end
+    if OVERLAY_GUI then
+        pcall(function() OVERLAY_GUI:Destroy() end)
+    end
+    if LOADER_GUI then
+        pcall(function() LOADER_GUI:Destroy() end)
+    end
+
+    MAIN_GUI = nil
+    OVERLAY_GUI = nil
+    LOADER_GUI = nil
+    UI_FRAME = nil
+    WATERMARK_LABEL = nil
+    STATUS_LABEL = nil
+
+    writeGlobal("__SALZWARE_KD_RUNNING", false)
+    __SALZWARE_KD_RUNNING = false
+end
+
+local function createMainUI()
+    if MAIN_GUI and MAIN_GUI.Parent then
+        return
+    end
+
+    local playerGui = LP:WaitForChild("PlayerGui")
+
+    UI_REFRESH = {}
+    TAB_PANELS = {}
+    TAB_BUTTONS = {}
+
+    MAIN_GUI = create("ScreenGui", {
+        Name = "SalzwareUI",
+        DisplayOrder = 1000,
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        Parent = playerGui,
+    })
+
+    UI_FRAME = create("Frame", {
+        Name = "Main",
+        Size = UDim2.new(0, 640, 0, 460),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        BackgroundColor3 = COLORS.bg,
+        BorderSizePixel = 0,
+    }, MAIN_GUI)
+    round(UI_FRAME, 10)
+
+    local header = create("Frame", {
+        Name = "Header",
+        Size = UDim2.new(1, 0, 0, 36),
+        BackgroundColor3 = COLORS.header,
+        BorderSizePixel = 0,
+        Active = true,
+    }, UI_FRAME)
+    round(header, 10)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = "SALZWARE // KNIFE DUELS",
+        Font = Enum.Font.GothamBold,
+        TextSize = 16,
+        TextColor3 = COLORS.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Position = UDim2.new(0, 14, 0, 0),
+        Size = UDim2.new(1, -88, 1, 0),
+    }, header)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = VERSION,
+        Font = Enum.Font.Code,
+        TextSize = 12,
+        TextColor3 = COLORS.accent,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Position = UDim2.new(1, -74, 0, 0),
+        Size = UDim2.new(0, 64, 1, 0),
+    }, header)
+
+    makeDraggable(UI_FRAME, header)
+
+    local sidebar = create("Frame", {
+        Size = UDim2.new(0, 120, 1, -54),
+        Position = UDim2.new(0, 10, 0, 44),
+        BackgroundColor3 = COLORS.panel,
+        BorderSizePixel = 0,
+    }, UI_FRAME)
+    round(sidebar, 8)
+
+    local content = create("Frame", {
+        Size = UDim2.new(1, -150, 1, -54),
+        Position = UDim2.new(0, 140, 0, 44),
+        BackgroundTransparency = 1,
+    }, UI_FRAME)
+
+    local tabHolder = create("Frame", {
+        Size = UDim2.new(1, -12, 1, -12),
+        Position = UDim2.new(0, 6, 0, 6),
+        BackgroundTransparency = 1,
+    }, sidebar)
+
+    local tabLayout = Instance.new("UIListLayout")
+    tabLayout.Padding = UDim.new(0, 8)
+    tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    tabLayout.Parent = tabHolder
+
+    local tabs = { "aim", "esp", "config" }
+    local tabLabels = { aim = "Aimbot", esp = "ESP", config = "Config" }
+
+    for _, key in ipairs(tabs) do
+        local btn = create("TextButton", {
+            Size = UDim2.new(1, 0, 0, 34),
+            BackgroundColor3 = COLORS.btn,
+            BorderSizePixel = 0,
+            Text = tabLabels[key],
+            Font = Enum.Font.GothamBold,
+            TextSize = 14,
+            TextColor3 = COLORS.text,
+            AutoButtonColor = false,
+        }, tabHolder)
+        round(btn, 6)
+
+        TAB_BUTTONS[key] = btn
+
+        local panel = create("ScrollingFrame", {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 3,
+            CanvasSize = UDim2.new(0, 0, 0, 0),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            Visible = (key == "aim"),
+        }, content)
+
+        local list = Instance.new("UIListLayout")
+        list.Padding = UDim.new(0, 6)
+        list.SortOrder = Enum.SortOrder.LayoutOrder
+        list.HorizontalAlignment = Enum.HorizontalAlignment.Left
+        list.VerticalAlignment = Enum.VerticalAlignment.Top
+        list.Parent = panel
+
+        TAB_PANELS[key] = panel
+
+        track(btn.MouseButton1Click:Connect(function()
+            switchTab(key)
+        end))
+    end
+
+    local aimPanel = TAB_PANELS.aim
+    local espPanel = TAB_PANELS.esp
+    local configPanel = TAB_PANELS.config
+
+    addToggle(aimPanel, "Enable Aimbot",
+        function() return Config.aim.enabled end,
+        function(v) Config.aim.enabled = v end)
+
+    addCycle(aimPanel, "Target Priority", PRIORITY_LIST,
+        function() return Config.aim.priority end,
+        function(v) Config.aim.priority = v end)
+
+    addCycle(aimPanel, "Aim Part", BODY_PART_LIST,
+        function() return Config.aim.bodyPart end,
+        function(v) Config.aim.bodyPart = v end)
+
+    addToggle(aimPanel, "Team Check",
+        function() return Config.aim.teamCheck end,
+        function(v) Config.aim.teamCheck = v end)
+
+    addToggle(aimPanel, "Wall Check",
+        function() return Config.aim.wallCheck end,
+        function(v) Config.aim.wallCheck = v end)
+
+    addToggle(aimPanel, "Target Bots/NPCs",
+        function() return Config.aim.bots end,
+        function(v) Config.aim.bots = v end)
+
+    addKeybind(aimPanel, "Aim Key",
+        function() return Config.aim.key end,
+        function(v) Config.aim.key = v end,
+        true)
+
+    addSlider(aimPanel, "FOV Radius", 40, 500,
+        function() return Config.aim.fov end,
+        function(v) Config.aim.fov = v end)
+
+    addSlider(aimPanel, "Smoothness", 1, 20,
+        function() return Config.aim.smoothness end,
+        function(v) Config.aim.smoothness = v end)
+
+    addSlider(aimPanel, "Max Aim Distance", 50, 2000,
+        function() return Config.aim.maxDistance end,
+        function(v) Config.aim.maxDistance = v end)
+
+    addSlider(aimPanel, "Prediction", 0, 10,
+        function() return Config.aim.prediction end,
+        function(v) Config.aim.prediction = v end)
+
+    addToggle(espPanel, "Enable ESP",
+        function() return Config.esp.enabled end,
+        function(v) Config.esp.enabled = v end)
+
+    addToggle(espPanel, "Boxes",
+        function() return Config.esp.boxes end,
+        function(v) Config.esp.boxes = v end)
+
+    addToggle(espPanel, "Names",
+        function() return Config.esp.names end,
+        function(v) Config.esp.names = v end)
+
+    addToggle(espPanel, "Health Bars",
+        function() return Config.esp.health end,
+        function(v) Config.esp.health = v end)
+
+    addToggle(espPanel, "Distance",
+        function() return Config.esp.distance end,
+        function(v) Config.esp.distance = v end)
+
+    addSlider(espPanel, "Max Distance", 50, 2000,
+        function() return Config.esp.maxDistance end,
+        function(v) Config.esp.maxDistance = v end)
+
+    addToggle(espPanel, "Tracers",
+        function() return Config.esp.tracers end,
+        function(v) Config.esp.tracers = v end)
+
+    addToggle(espPanel, "Visible Check",
+        function() return Config.esp.visibleCheck end,
+        function(v) Config.esp.visibleCheck = v end)
+
+    addToggle(espPanel, "Team Check",
+        function() return Config.esp.teamCheck end,
+        function(v) Config.esp.teamCheck = v end)
+
+    addToggle(espPanel, "Skeleton",
+        function() return Config.esp.skeleton end,
+        function(v) Config.esp.skeleton = v end)
+
+    addToggle(espPanel, "Head Dot",
+        function() return Config.esp.headDot end,
+        function(v) Config.esp.headDot = v end)
+
+    addToggle(espPanel, "ESP Bots/NPCs",
+        function() return Config.esp.bots end,
+        function(v) Config.esp.bots = v end)
+
+    addKeybind(configPanel, "Hide Menu Key",
+        function() return Config.hideKey end,
+        function(v) Config.hideKey = v end,
+        false)
+
+    addToggle(configPanel, "Watermark",
+        function() return Config.watermark end,
+        function(v)
+            Config.watermark = v
+            refreshWatermark()
+        end)
+
+    addToggle(configPanel, "Auto-Enable Config",
+        function() return Config.autoEnable end,
+        function(v) Config.autoEnable = v end)
+
+    STATUS_LABEL = addStatusLabel(configPanel)
+
+    addButton(configPanel, "Save Config", function()
+        saveConfig(true)
+        setStatus("Config saved")
+    end, COLORS.accent)
+
+    addButton(configPanel, "Load Config", function()
+        local ok = loadSavedConfig(true)
+        if not ok then
+            Config = normalizeConfig(defaultConfig())
+        end
+        applyAutoEnable()
+        Config = normalizeConfig(Config)
+        saveConfig(true)
+        refreshAllUI()
+        setStatus(ok and "Config loaded" or "Defaults applied")
+    end, COLORS.btn)
+
+    addButton(configPanel, "Reset Default", function()
+        Config = normalizeConfig(defaultConfig())
+        applyAutoEnable()
+        Config = normalizeConfig(Config)
+        saveConfig(true)
+        refreshAllUI()
+        setStatus("Defaults restored")
+    end, COLORS.btn)
+
+    addButton(configPanel, "Unload Script", function()
+        unloadScript()
+    end, COLORS.danger)
+
+    switchTab("aim")
+end
+
+local function createOverlay()
+    if OVERLAY_GUI and OVERLAY_GUI.Parent then
+        return
+    end
+
+    local playerGui = LP:WaitForChild("PlayerGui")
+
+    OVERLAY_GUI = create("ScreenGui", {
+        Name = "SalzwareOverlay",
+        DisplayOrder = 998,
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        Parent = playerGui,
+    })
+
+    local lbl = create("TextLabel", {
+        Name = "Watermark",
+        Size = UDim2.new(0, 220, 0, 26),
+        Position = UDim2.new(0, 14, 0, 14),
+        BackgroundColor3 = Color3.fromRGB(12, 13, 17),
+        BackgroundTransparency = 0.25,
+        BorderSizePixel = 0,
+        Text = "SALZWARE // KNIFE DUELS",
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextColor3 = COLORS.accent,
+        TextXAlignment = Enum.TextXAlignment.Center,
+        Visible = Config.watermark == true,
+    }, OVERLAY_GUI)
+    round(lbl, 6)
+
+    WATERMARK_LABEL = lbl
+end
+
+local function createInputConnection()
+    track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if bindingTarget then
+            if os.clock() - bindingStarted < 0.08 then
+                return
+            end
+
+            local target = bindingTarget
+
+            if input.UserInputType == Enum.UserInputType.Keyboard then
+                if input.KeyCode == Enum.KeyCode.Escape then
+                    bindingTarget = nil
+                    if target.refresh then
+                        target.refresh()
+                    end
+                    return
+                end
+
+                if input.KeyCode ~= Enum.KeyCode.Unknown then
+                    target.setter(input.KeyCode)
+                    bindingTarget = nil
+                    markChanged()
+                    if target.refresh then
+                        target.refresh()
+                    end
+                end
+                return
+            elseif target.allowMouse
+                and (input.UserInputType == Enum.UserInputType.MouseButton1
+                    or input.UserInputType == Enum.UserInputType.MouseButton2
+                    or input.UserInputType == Enum.UserInputType.MouseButton3) then
+                target.setter(input.UserInputType)
+                bindingTarget = nil
+                markChanged()
+                if target.refresh then
+                    target.refresh()
+                end
+                return
+            end
+        end
+
+        if not gameProcessed and input.KeyCode == Config.hideKey then
+            if UI_FRAME then
+                UI_FRAME.Visible = not UI_FRAME.Visible
+            end
+        end
+    end))
+end
+
+local function startLoops()
+    if LOOP_STARTED then
+        return
+    end
+    LOOP_STARTED = true
+
+    track(RunService.RenderStepped:Connect(function()
+        local now = os.clock()
+        pcall(handleAim)
+        pcall(updateESP, now)
+    end))
+end
+
+local function startMain()
+    if STARTED then
+        return
+    end
+    STARTED = true
+
+    local loaded = loadSavedConfig(false)
+    if not loaded then
+        Config = normalizeConfig(defaultConfig())
+    end
+    applyAutoEnable()
+    Config = normalizeConfig(Config)
+    saveConfig(true)
+
+    createMainUI()
+    createOverlay()
+    refreshAllUI()
+
+    createInputConnection()
+
+    track(UserInputService.InputChanged:Connect(function(input)
+        if activeSlider and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            activeSlider(input.Position.X)
+        end
+    end))
+
+    track(UserInputService.InputEnded:Connect(function(input)
+        if activeSlider and (input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            activeSlider = nil
+        end
+    end))
+
+    hookTeleport()
+    startLoops()
+end
+
+-- ============================================================
+-- KEY LOADER
+-- ============================================================
+
+local function showLoader()
+    if LOADER_GUI and LOADER_GUI.Parent then
+        return
+    end
+
+    local playerGui = LP:WaitForChild("PlayerGui")
+
+    LOADER_GUI = create("ScreenGui", {
+        Name = "SalzwareLoader",
+        DisplayOrder = 2000,
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        Parent = playerGui,
+    })
+
+    local frame = create("Frame", {
+        Name = "Loader",
+        Size = UDim2.new(0, 404, 0, 398),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        BackgroundColor3 = COLORS.bg,
+        BorderSizePixel = 0,
+    }, LOADER_GUI)
+    round(frame, 12)
+
+    local top = create("Frame", {
+        Size = UDim2.new(1, 0, 0, 36),
+        BackgroundColor3 = COLORS.header,
+        BorderSizePixel = 0,
+        Active = true,
+    }, frame)
+    round(top, 12)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = "SALZWARE // KNIFE DUELS",
+        Font = Enum.Font.GothamBold,
+        TextSize = 16,
+        TextColor3 = COLORS.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Position = UDim2.new(0, 14, 0, 0),
+        Size = UDim2.new(1, -28, 1, 0),
+    }, top)
+
+    makeDraggable(frame, top)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = "KEY REQUIRED",
+        Font = Enum.Font.Code,
+        TextSize = 13,
+        TextColor3 = COLORS.accent,
+        Position = UDim2.new(0, 30, 0, 48),
+        Size = UDim2.new(1, -60, 0, 20),
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, frame)
+
+    local input = create("TextBox", {
+        Size = UDim2.new(1, -60, 0, 36),
+        Position = UDim2.new(0, 30, 0, 76),
+        BackgroundColor3 = Color3.fromRGB(30, 33, 42),
+        BorderSizePixel = 0,
+        Text = "",
+        PlaceholderText = "Enter key...",
+        ClearTextOnFocus = false,
+        Font = Enum.Font.Code,
+        TextSize = 16,
+        TextColor3 = COLORS.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, frame)
+    round(input, 6)
+
+    local unlockBtn = create("TextButton", {
+        Size = UDim2.new(1, -60, 0, 36),
+        Position = UDim2.new(0, 30, 0, 122),
+        BackgroundColor3 = COLORS.accent,
+        BorderSizePixel = 0,
+        Text = "UNLOCK",
+        Font = Enum.Font.GothamBold,
+        TextSize = 15,
+        TextColor3 = Color3.fromRGB(8, 12, 10),
+        AutoButtonColor = false,
+    }, frame)
+    round(unlockBtn, 6)
+
+    local errorLabel = create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = "",
+        Font = Enum.Font.Code,
+        TextSize = 12,
+        TextColor3 = COLORS.danger,
+        Position = UDim2.new(0, 30, 0, 164),
+        Size = UDim2.new(1, -60, 0, 20),
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, frame)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = "KEY LINKS",
+        Font = Enum.Font.Code,
+        TextSize = 12,
+        TextColor3 = COLORS.accent,
+        Position = UDim2.new(0, 30, 0, 196),
+        Size = UDim2.new(1, -60, 0, 18),
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, frame)
+
+    local link1 = create("TextButton", {
+        Size = UDim2.new(1, -60, 0, 30),
+        Position = UDim2.new(0, 30, 0, 218),
+        BackgroundColor3 = COLORS.btn,
+        BorderSizePixel = 0,
+        Text = "Copy Key Link 1",
+        Font = Enum.Font.Gotham,
+        TextSize = 13,
+        TextColor3 = COLORS.text,
+        AutoButtonColor = false,
+    }, frame)
+    round(link1, 6)
+
+    local link2 = create("TextButton", {
+        Size = UDim2.new(1, -60, 0, 30),
+        Position = UDim2.new(0, 30, 0, 254),
+        BackgroundColor3 = COLORS.btn,
+        BorderSizePixel = 0,
+        Text = "Copy Key Link 2",
+        Font = Enum.Font.Gotham,
+        TextSize = 13,
+        TextColor3 = COLORS.text,
+        AutoButtonColor = false,
+    }, frame)
+    round(link2, 6)
+
+    create("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = VERSION,
+        Font = Enum.Font.Code,
+        TextSize = 11,
+        TextColor3 = Color3.fromRGB(150, 155, 170),
+        Position = UDim2.new(0, 30, 0, 356),
+        Size = UDim2.new(1, -60, 0, 18),
+        TextXAlignment = Enum.TextXAlignment.Right,
+    }, frame)
+
+    local function attempt()
+        local raw = tostring(input.Text or "")
+        if isValidKey(raw) then
+            markUnlocked()
+            if LOADER_GUI then
+                pcall(function() LOADER_GUI:Destroy() end)
+            end
+            LOADER_GUI = nil
+            startMain()
+        else
+            errorLabel.TextColor3 = COLORS.danger
+            errorLabel.Text = "Invalid key"
+        end
+    end
+
+    track(unlockBtn.MouseButton1Click:Connect(attempt))
+    track(input.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            attempt()
+        end
+    end))
+
+    track(link1.MouseButton1Click:Connect(function()
+        if type(setclipboard) == "function" then
+            pcall(setclipboard, "https://link-hub.net/9736718/uVCi1inwJOdX")
+            errorLabel.TextColor3 = COLORS.accent
+            errorLabel.Text = "Key link 1 copied"
+        end
+    end))
+
+    track(link2.MouseButton1Click:Connect(function()
+        if type(setclipboard) == "function" then
+            pcall(setclipboard, "https://work.ink/3gQX/salzware-key")
+            errorLabel.TextColor3 = COLORS.accent
+            errorLabel.Text = "Key link 2 copied"
+        end
+    end))
+end
+
+-- ============================================================
+-- BOOT
+-- ============================================================
+
+if checkUnlocked() then
+    markUnlocked()
+    writeGlobal("__SALZWARE_KD_AUTOINJECT", false)
+    __SALZWARE_KD_AUTOINJECT = false
+    startMain()
+else
+    showLoader()
+end
